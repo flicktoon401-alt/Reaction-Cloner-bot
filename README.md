@@ -1,0 +1,395 @@
+# Reaction Bot Pro (Main + Worker Clones)
+
+Ye system 2 tarah ke bots se milkar bana hai:
+
+1. **Main Bot** — user isse baat karta hai (`➕ Add Worker Bot`,
+   `📋 My Bots`, etc.)
+2. **Worker Bots** — jitne bhi token add karoge, utne worker bots background
+   me chalte hain aur apne-apne channel me naye post par automatic
+   reaction (👍, 🔥, ❤️, etc.) laga dete hain.
+
+Database ke liye **Supabase** (hosted Postgres) use hota hai — koi local
+`.db` file nahi, data hamesha cloud me safe rehta hai.
+
+## ✨ Naye Features (Advanced Admin Panel)
+
+- ⏰ **Schedule Broadcast** — koi bhi message future date/time (ya
+  `+30m` / `+2h` / `+1d` jaise relative time) par automatically bhejne
+  ke liye schedule karo, background me khud-b-khud bhej diya jayega.
+- 🗓️ **Scheduled Broadcasts list** — pending schedules dekho aur
+  ek-click me cancel karo.
+- 📋 **My Bots (self-service)** — har user apne khud ke worker bot ki
+  Welcome Message / Reactions / Force-Join / Remove / Restart khud
+  control kar sakta hai, admin ki zaroorat nahi.
+- 🔄 **Restart Bot / Restart All Workers** — kisi ek ya saare workers
+  ko ek click me restart karo.
+- 🔍 **Find User** — kisi bhi Telegram ID ki puri profile (username,
+  joined date, last seen, ban status) dekho, aur wahin se ban/unban
+  karo.
+- 📋 **Banned Users list** — sab banned users ek jagah, ek-click unban.
+- 📥 **Export Users** — poori user list `.csv` file me download karo.
+- 🌐 **Main Bot Force Join** — is (main) bot ke `/start` se pehle bhi
+  channels join karwa sakte ho — worker bots ki tarah.
+- 🔧 **Maintenance Mode** — ek toggle se pura bot temporarily band kar
+  do (sirf admins use kar payenge), custom maintenance message ke saath.
+
+## 1. Supabase setup (ek hi baar)
+
+1. [supabase.com](https://supabase.com) par jaakar free account banayein
+   aur **New Project** create karein.
+2. Project ban jaane ke baad, is repo ki `supabase_schema.sql` file ka
+   pura content copy karein, Supabase project ke left sidebar me
+   **SQL Editor** kholein, paste karke **Run** dabayein. Isse ye tables aur
+   Refer & Earn ke Postgres functions ban jayenge: `worker_bots`,
+   `force_join_channels`, `settings`, `users`, `scheduled_broadcasts`,
+   `main_force_join_channels`, `referral_earnings`, `withdrawals`, `worker_chat_settings`, `worker_reaction_daily`, `worker_health`.
+   > ⚠️ Agar aap pehle se purana schema use kar rahe the, to poori
+   > `supabase_schema.sql` dobara run kar do — sab `if not exists` /
+   > `create or replace` hai, isliye safe hai. **Refer & Earn ke liye ye
+   > zaroori hai** (naye `users` columns, worker chat settings, analytics/health tables aur RPC functions).
+   > Purani `reseller_limits` / `reseller_clients` tables ab use nahi hoti;
+   > chaho to schema file ke end me diye gaye commented `drop table` chala do.
+3. **Project Settings → API** me jaayein aur copy karein:
+   - **Project URL** → `SUPABASE_URL`
+   - **service_role secret key** → `SUPABASE_KEY`
+     (⚠️ anon/public key nahi — service_role key chahiye, kyunki bot
+     server-side chalta hai)
+
+## 2. Bot setup
+
+```bash
+pip install -r requirements.txt
+```
+
+`config.py` me apna **Main Bot Token** (BotFather se) aur Supabase details
+daalein:
+
+```python
+MAIN_BOT_TOKEN = "OLD_BOT_TOKEN_FROM_BOTFATHER"
+NEW_BOT_TOKEN = "NEW_PREMIUM_BOT_TOKEN_FROM_BOTFATHER"
+SUPABASE_URL = "https://xxxxxxxxxxxx.supabase.co"
+SUPABASE_KEY = "eyJhbGciOi....."   # service_role key
+```
+
+ya environment variables se (recommended for production):
+
+```bash
+export MAIN_BOT_TOKEN="OLD_BOT_TOKEN_FROM_BOTFATHER"
+export NEW_BOT_TOKEN="NEW_PREMIUM_BOT_TOKEN_FROM_BOTFATHER"
+export SUPABASE_URL="https://xxxxxxxxxxxx.supabase.co"
+export SUPABASE_KEY="eyJhbGciOi....."
+```
+
+## 3. Run
+
+```bash
+python main.py
+```
+
+### Render dual-bot deployment
+Set these required Environment Variables in the same Render Web Service:
+- `MAIN_BOT_TOKEN` = old/legacy bot token (migration sender)
+- `NEW_BOT_TOKEN` = new Premium bot token (upgraded bot)
+- `SUPABASE_URL` = Supabase project URL
+- `SUPABASE_KEY` = Supabase service-role key
+- `ADMIN_USER_ID` = your numeric Telegram user ID
+
+Both bot tokens must be different and both bots must be controlled by you. The old bot continues to send migration notices; the new bot runs the same reaction-bot handlers without showing the migration notice. No second Render service is required. Keep the existing Render start command `python main.py`.
+
+## 4. Kaise use karein
+
+Main bot reply keyboard se chalta hai: `➕ Add Worker Bot`, `📋 My Bots`,
+`🛠️ Support`, `ℹ️ How It Works` (aur admins ko ek extra `🛡️ Admin Panel`
+button bhi dikhta hai).
+
+1. `/start` bhejo, phir **➕ Add Worker Bot** dabao aur apna worker bot ka
+   token bhejo (BotFather se banaya hua). **Koi bhi user apna khud ka
+   worker bot add kar sakta hai** — admin hone ki zaroorat nahi.
+2. Worker bot khud open karke `/start` karo — waha **📢 Add to Channel** /
+   **👥 Add to Group** inline buttons milenge, tap karke seedha add ho jayega.
+3. **📋 My Bots** se apne har worker bot ka:
+   - **📝 Welcome Message**
+   - **🔗 Force Join Channels**
+   - **😀 Reactions**
+   - **🔄 Restart Bot**
+   - **🗑️ Remove Bot**
+
+   khud customize kar sakte ho — bina admin ke, sirf apne hi bots ke liye.
+
+4. **`/admin`** command (ya `🛡️ Admin Panel` button) bhejo — ye sirf
+   `config.py` me set kiye gaye `ADMIN_USER_ID` / `ADMIN_USER_IDS` ke
+   liye kaam karega. Ye ek **Advanced Admin Panel** kholta hai:
+
+   - **📊 Statistics** — users, worker bots, running workers, pending
+     scheduled broadcasts, maintenance status — sab ek jagah.
+   - **📢 Broadcast Now** — turant sabhi users ko **text, photo, video,
+     document, audio, GIF — kuch bhi** bhej sakte ho. Progress live
+     update hota hai.
+   - **⏰ Schedule Broadcast** — future date/time (ya `+30m` / `+2h` /
+     `+1d` relative) par automatically bhejne ke liye message schedule
+     karo. **🗓️ Scheduled Broadcasts** se pending schedules dekho/cancel
+     karo.
+   - **🤖 Manage Worker Bots** — **system ke saare** worker bots (kisi ne
+     bhi banaye hon) yahan se manage ho sakte hain, saath me **🔄 Restart
+     Bot** bhi. **🔄 Restart All Workers** se ek click me sab restart.
+   - **🔍 Find User** — kisi bhi Telegram numeric ID ki puri profile
+     (username, joined date, last seen, ban status) dekho aur wahin se
+     ban/unban karo.
+   - **📋 Banned Users** — sab banned users ek list me, ek-click unban.
+   - **🚫 Ban User / ✅ Unban User** — direct numeric ID se block/unblock.
+   - **📥 Export Users** — poori user list `.csv` file ke roop me
+     download karo.
+   - **🌐 Main Bot Force Join** — is main bot ke `/start` se pehle bhi
+     channels join karwao.
+   - **🔧 Maintenance Mode** — ek toggle se pura bot temporarily band
+     karo (sirf admins use kar payenge).
+   - **✏️ Support Username** — ye username `🛠️ Support` button dabane par
+     sabko dikhta hai.
+
+   > 🔒 Ek se zyada admins chahiye to `config.py` me `ADMIN_USER_IDS` list
+   > me unki IDs daal do.
+
+> Note: agar Telegram "select a chat" screen me admin rights auto-set
+> nahi karta, to bot add hone ke baad channel/group settings me jaakar
+> manually usse **admin** bana dena — reaction lagane aur force-join check
+> ke liye ye zaroori hai.
+
+> ⚠️ **Zaroori:** `/admin` command sabke liye open rahega jab tak aap
+> `config.py` me apna `ADMIN_USER_ID` set nahi karte. Apna Telegram user id
+> pata karne ke liye @userinfobot ko /start karein.
+>
+> ⚠️ **Common mistake jiski wajah se `/admin` kaam nahi karta:** ID ko
+> quotes ke saath string bana dena, jaise `ADMIN_USER_ID = "123456789"`.
+> Ye hamesha **number** hona chahiye, quotes ke bina:
+> `ADMIN_USER_ID = 123456789`.
+
+## Telegram Premium Emoji (optional)
+
+Welcome message me agar aap real Telegram Premium custom emoji use karna
+chahte hain, unka `custom_emoji_id` chahiye hota hai (sirf Premium account
+se milta hai — khud se nahi bana sakte). `config.py` me `CUSTOM_EMOJI_IDS`
+dictionary me apne IDs daal sakte hain. Bina Premium ke normal unicode
+emoji (😀🔥❤️) already default welcome message me use ho rahe hain, jo
+sabke liye kaam karte hain.
+
+## Zaroori Notes
+
+- Telegram Bot API me reaction lagane ke liye bot ko us chat/channel me
+  **admin** hona zaroori hai.
+- Sirf Telegram ki official reaction emoji list use ho sakti hai
+  (custom/random emoji allowed nahi, jab tak Telegram khud support na kare).
+- Data **Supabase** (hosted Postgres) me save hota hai, isliye server
+  restart hone par bhi sab worker bots automatically wapas chalu ho
+  jayenge, aur data kabhi local file me lock nahi rehta.
+- Production me isse hosting ke liye VPS (Ubuntu) ya Railway/Render jaisi
+  service par 24x7 chala sakte hain (`nohup python main.py &` ya systemd
+  service bana kar).
+- Agar bahut zyada worker bots (jaise 50+) ek saath chalane hain to har bot
+  Telegram ke rate limits (per-second request limits) ka dhyan rakhega —
+  isse zyada scale ke liye webhook-based architecture better hoga.
+
+## File Structure
+
+```
+reaction_bot/
+├── config.py            # tokens & settings
+├── db.py                # Supabase (Postgres) storage layer
+├── supabase_schema.sql  # run once in Supabase SQL Editor
+├── worker_manager.py    # har worker bot ka reaction logic
+├── main.py               # main bot jo commands handle karta hai
+├── requirements.txt
+└── README.md
+```
+
+
+---
+
+## Unlimited worker bots (Webhook mode)
+
+Render par `RENDER_EXTERNAL_URL` apne aap milta hai, isliye bot khud **webhook mode**
+me chalta hai: ek hi shared handler hazaaron worker bots sambhalta hai (har bot ka
+alag polling task nahi). Koi DB/table change nahi hai — purane users aur worker bots
+jaise the waise hi rahenge.
+
+Optional environment variables:
+
+| Key | Matlab |
+|---|---|
+| `WEBHOOK_BASE_URL` | VPS par apna https domain (Render par zarurat nahi) |
+| `WORKER_MODE` | `auto` (default) / `webhook` / `polling` |
+| `WEBHOOK_SECRET` | webhook paths ke liye alag secret (na do to MAIN_BOT_TOKEN use hota hai) |
+| `MAX_PARALLEL_UPDATES` | ek saath kitne updates process ho (default 150) |
+
+
+---
+
+## 💰 Refer & Earn (NEW — Reseller Program ki jagah)
+
+Har user ko apna **referral link** milta hai (`💰 Refer & Earn` button):
+`https://t.me/<main_bot>?start=ref_<user_id>`
+
+**Kaise kaam karta hai**
+
+1. Dost link se main bot `/start` karta hai (sirf **bilkul naya user** hi count
+   hota hai — purana user kisi ke link se "refer" nahi ho sakta, aur khud ko
+   refer karna block hai).
+2. Jab wo **apna pehla worker bot add karta hai**, referrer ke wallet me reward
+   aa jata hai aur referrer ko notification milta hai. (Ye rule env var
+   `REFERRAL_QUALIFY_EVENT` se badal sakte ho: `bot_added` = pehla bot add
+   karne par, `start` = sirf `/start` / force-join complete hone par.)
+3. Har referred user ka reward **sirf ek baar** milta hai (database level par
+   unique constraint) — dobara /start karne se double reward nahi hota.
+4. Balance minimum tak pahunchte hi user **💸 Withdraw** dabake UPI ID bhejta
+   hai. Poora balance withdrawal request me chala jata hai.
+5. Admin ko request turant milti hai — **✅ Mark Paid** ya **❌ Reject & Refund**
+   (reject par paisa wapas wallet me). User ko dono cases me message jata hai.
+
+**Admin ke liye — `/admin` → 💰 Refer & Earn**
+
+- 🎁 Reward per referral aur 🏧 Minimum withdrawal **live edit** karo
+  (restart ki zaroorat nahi).
+- Pure program ko ek click me **ON / OFF** karo.
+- 💸 Pending Withdrawals list — har request par Paid / Reject buttons.
+- Naye user ke notification me (agar wo kisi ke link se aaya) `Invited by`
+  line bhi dikhti hai.
+
+Optional environment variables:
+
+| Key | Default | Matlab |
+|---|---|---|
+| `REFERRAL_REWARD_INR` | `2` | Har referral par reward (₹) — baad me admin panel se badal sakte ho |
+| `MIN_WITHDRAW_INR` | `30` | Minimum withdrawal (₹) — baad me admin panel se badal sakte ho |
+| `REFERRAL_QUALIFY_EVENT` | `bot_added` | `bot_added` ya `start` |
+
+> ⚠️ `ADMIN_USER_ID` / `ADMIN_USER_IDS` set hona zaroori hai — withdrawal
+> requests sirf in admins ko jati hain. Payout UPI se aap khud manually karte
+> ho; bot sirf hisaab (wallet + requests) sambhalta hai.
+
+
+---
+
+## 🆓 Free hosting par 1000+ bots (zaroori)
+
+- **Webhook mode hi use karo** — polling me har bot ka alag connection hota hai, 1000 bots par free RAM/CPU kam padti hai.
+  Webhook mode apne aap on hota hai jab platform ka public https URL mile: Render (`RENDER_EXTERNAL_URL`),
+  **Railway (`RAILWAY_PUBLIC_DOMAIN` — Settings → Networking → Generate Domain zaroor karo)**, Koyeb, Fly.io, HF Spaces, Heroku.
+  Dusre host par `WEBHOOK_BASE_URL=https://your-domain` set karo.
+- Startup log me `Worker mode: WEBHOOK` dikhna chahiye. Agar `POLLING` dikhe to URL set nahi hai.
+- Render free sleep ho jata hai — bot khud ko har 10 min ping karta hai; saath me UptimeRobot se `https://your-app.onrender.com/` 5 min par ping karwa do.
+- Admin panel me 🟢 Running ab tabhi dikhta hai jab webhook sach me set ho chuka ho; fail hone par bot khud retry karta rehta hai.
+- 🔄 Restart All Workers ab parallel chalta hai (1000 bots ~ 1 min).
+
+
+---
+
+## 🎨 Coloured Broadcast Buttons + 🐣 New User Alerts (NEW)
+
+**Broadcast me coloured buttons** — `📢 Broadcast Now` aur `⏰ Schedule Broadcast`
+dono me ab message bhejne ke baad ek **"Add Buttons"** step aata hai (optional,
+`⏭️ Skip Buttons` se skip kar sakte ho). Buttons is format me bhejo —
+**ek line = ek row**, ek row me kai buttons `&&` se:
+
+```
+🚀 Join Channel | https://t.me/yourchannel | green
+💬 Support | @yoursupport | blue && ❌ Close | https://example.com | red
+```
+
+- Colors: `green` (🟢), `blue` (🔵), `red` (🔴), `grey` (⚪). Color na likho to
+  button ke emoji se auto-colour ho jata hai (same rule jo `ui.py` me hai).
+- Link: `https://...`, `t.me/...` ya `@username` — sab chalega.
+- Limit: max 8 rows, ek row me max 3 buttons.
+- Confirm se pehle aapko **exact preview (buttons ke saath)** dikhta hai.
+- Scheduled broadcast ke buttons DB me save hote hain, isliye time aane par
+  wahi coloured buttons ke saath jate hain.
+
+> ⚠️ Scheduled broadcast me buttons ke liye Supabase SQL Editor me ek baar ye
+> line run karo (agar naya `supabase_schema.sql` poora run nahi kiya):
+> `alter table scheduled_broadcasts add column if not exists buttons text;`
+> Bina iske "Broadcast Now" aur bina-button wale schedules pehle jaise chalte
+> rahenge — sirf button wala schedule save karte waqt error aayega.
+
+**New user alert** — jab bhi koi **naya user main bot ko pehli baar `/start`**
+karta hai, har admin (`ADMIN_USER_ID` / `ADMIN_USER_IDS`) ko ye message jata hai:
+
+```
+🐣 New user joined !!
+Tapas (@hey_tapas01)
+ID: 6620621535
+```
+
+Admin khud naya ho to usse alert nahi jata. Alert tabhi milega jab admin ne
+main bot ko kam se kam ek baar `/start` kiya ho (Telegram ka rule).
+
+
+## Admin Content Studio
+
+The admin panel now includes **Bot Content & Messages** (`/admin` → `Bot Content & Messages`).
+From there, an authorized admin can:
+- Replace the main bot `/start` welcome message without editing source code.
+- Preview the HTML-formatted message before saving.
+- Reset the welcome message to the built-in default.
+- Use Telegram HTML formatting (`b`, `i`, `u`, `s`, `code`, `pre`, links) and Telegram custom emoji entities (`tg-emoji` with an emoji ID).
+
+The editor stores its value in the existing `settings` table under `main_welcome_message`; no additional SQL migration is required. Back up your Supabase database before deploying any code update.
+
+## Premium Content Studio
+Open `/admin` → `Bot Content & Messages` to edit the welcome, Support, Instructions and About pages. You can also configure up to eight welcome quick-link buttons, one per line as `Button label | https://example.com`. Send `none` to clear the links. Message bodies accept Telegram HTML formatting and valid `tg-emoji` entities; inline button labels use plain text/Unicode emoji.
+
+### Main Menu Builder
+
+Admins can open **Admin Panel → Main Menu Builder** to rename main-menu buttons, change their standard emoji, arrange buttons into rows 1–8, hide/show individual buttons, or reset defaults. The editor uses stable action IDs, so changing a displayed label does not change what the button does. Configuration is stored in the existing Supabase `settings` table under `main_menu_config`; no SQL migration is needed.
+
+Editor line format: `action | emoji | button name | row | on/off`. Supported actions: `add`, `mybots`, `refer`, `support`, `guide`, `admin`. Reply-keyboard labels support normal Unicode emoji; Telegram does not support Premium Custom Emoji entities inside reply-keyboard button labels.
+
+
+## Per-channel / per-group reaction controls
+
+The complete `supabase_schema.sql` includes the chat settings table; run the full schema once. If you already ran an older schema, rerun the updated full file (all new objects use safe `if not exists` / `create or replace` statements).
+
+After the worker bot receives a new channel post or group message, that chat appears in **My Bots → select worker → Channel & Group Settings**. Each chat can be paused/resumed, use Smart Mode, or have its own reaction list. Send `default` when asked for reactions to inherit the worker bot's global reaction list.
+
+Smart Mode is a lightweight keyword matcher. It only chooses among the reactions configured for that chat (or inherited global list); it does not guarantee semantic understanding. Edited channel posts and edited group messages are also processed. The worker bot must have permission to change reactions, and Telegram privacy/admin settings must allow it to receive group messages.
+
+## Premium Custom Emoji Reactions
+
+You can now mix normal reactions with Telegram custom emoji reaction IDs in both bot-wide and per-chat settings. Enter custom IDs in this exact format: `ce:1234567890123456789` (replace the number with the actual ID). No SQL migration is needed. Telegram must permit that custom emoji as a reaction in the target chat; unsupported IDs safely fall back to 👍. 
+
+
+## Reaction Analytics & Worker Health
+
+The admin panel includes **Reaction Analytics & Health**. It reports successful and failed reaction attempts over the last 7 days, tracked chats, recent worker health and consecutive failures. Each worker also sends its owner a health alert after 3 consecutive reaction failures, throttled to one alert per chat every 30 minutes. Alerts can only be delivered if the owner has started that worker bot in a private chat.
+
+Analytics writes are best-effort: a Supabase analytics outage will not stop reactions. Run the updated full `supabase_schema.sql` to create the daily aggregate and health tables and the atomic RPC function.
+
+## Production security checklist
+
+- Set `ADMIN_USER_ID` (and optionally `ADMIN_USER_IDS`) in your hosting environment. If unset, the admin panel is locked for everyone.
+- Keep `SUPABASE_KEY` server-side only and use the service-role key only in the bot server environment. Never expose it in a frontend or public repository.
+- Add worker bots as channel admins with permission to change reactions. In groups, disable BotFather privacy mode if the bot needs ordinary group messages; otherwise promote it to admin where appropriate.
+- Telegram may reject custom reaction IDs or reactions disallowed by chat settings; the worker falls back to 👍 for invalid custom reaction IDs.
+- Back up Supabase before replacing deployed code. Preserve your existing `.env` / host environment variables.
+
+## Dual-bot deployment + old-to-new migration (one Render service)
+
+This project runs **both manager bots in the same Python process and the same Render Web Service**:
+- `MAIN_BOT_TOKEN` = old/legacy bot. Its `/start` sends the migration announcement when enabled.
+- `NEW_BOT_TOKEN` = new Premium-owned bot. It runs the same upgraded reaction-bot application and does not show the migration notice.
+- Both bots share the same Supabase database, worker-bot fleet, admin IDs, settings, users and features.
+
+Set these Render Environment Variables in the one existing Web Service:
+- `MAIN_BOT_TOKEN` — old bot token
+- `NEW_BOT_TOKEN` — new bot token (must be different from the old token)
+- `SUPABASE_URL` — Supabase project URL
+- `SUPABASE_KEY` — Supabase service-role key
+- `ADMIN_USER_ID` — your numeric Telegram user ID
+
+Keep Build Command `pip install -r requirements.txt` and Start Command `python main.py`. Do not create a second Render service for the two manager bots. At startup, the app validates both tokens and logs the usernames of both bots. If either token is invalid/missing, the process exits with a clear error rather than silently running only one bot.
+
+Open `/admin` in the **old bot** → **Old → New Bot Migration**:
+1. Set the public destination link (`https://t.me/YourNewBot`).
+2. Edit the HTML-formatted announcement if desired.
+3. Preview it.
+4. Enable automatic announcement. Only the old bot sends this notice on `/start`.
+5. Use **Send to All Existing Users** to broadcast through the old bot to stored, non-banned users. Blocked users cannot receive messages; failed deliveries are counted.
+
+Both bots accept `/start` and run the existing reaction manager features. The new bot does not redirect users back to itself. No additional SQL migration is required for dual-token polling; retain and back up your existing Supabase database. Telegram polling is used for both manager bots, while worker bot webhooks/keepalive continue through the existing HTTP server.
