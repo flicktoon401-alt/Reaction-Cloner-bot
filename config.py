@@ -23,9 +23,9 @@ import os
 
 BOT_NAME = "Reaction Bot Pro"
 
-# Old bot: existing bot that sends migration announcements.
+# Required main bot. Also handles Premium checkout in single-bot mode.
 MAIN_BOT_TOKEN = os.getenv("MAIN_BOT_TOKEN", "PASTE_YOUR_OLD_BOT_TOKEN_HERE")
-# New bot: Premium-account bot. Both bots run in the same Render service.
+# Optional second manager for old-to-new migration on the same Render service.
 NEW_BOT_TOKEN = os.getenv("NEW_BOT_TOKEN", "").strip()
 
 # ---------- Supabase ----------

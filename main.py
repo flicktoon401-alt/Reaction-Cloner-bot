@@ -44,6 +44,7 @@ import logging
 import time
 import os
 import re
+from contextlib import AsyncExitStack
 from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 
@@ -1207,7 +1208,8 @@ def _admin_home_kb() -> InlineKeyboardMarkup:
             [IKB(text="✏️ Support Username", callback_data="adm:editsupport")],
             [IKB(text="📝 Bot Content & Messages", callback_data="adm:content")],
             [IKB(text="🎛️ Main Menu Builder", callback_data="adm:menu")],
-            [IKB(text="🚀 Old → New Bot Migration", callback_data="adm:migration", style="success")],
+            *([[IKB(text="🚀 Old → New Bot Migration", callback_data="adm:migration", style="success")]]
+              if OLD_BOT_ID is not None else []),
             [IKB(text="❌ Close", callback_data="adm:close")],
         ]
     )
@@ -3476,59 +3478,54 @@ async def main():
     await db.init_db()
     # Validate menu settings once on startup; menu keyboards also read live settings.
     await _get_menu_config()
-    # Background me chalao: hazaaron worker bots hone par bhi main bot turant
-    # polling shuru kar de.
-    global _workers_boot_task
-
+    global OLD_BOT_ID, _workers_boot_task
     if ADMIN_IDS:
-        logger.info(f"Admin Panel active for user id(s): {sorted(ADMIN_IDS)}")
+        logger.info("Admin Panel active for user id(s): %s", sorted(ADMIN_IDS))
     else:
-        logger.warning(
-            "⚠️ Koi ADMIN_USER_ID/ADMIN_USER_IDS set nahi hai — /admin FILHAAL "
-            "SABKE LIYE OPEN hai. /myid se apni ID lekar config.py me daalein!"
-        )
+        logger.warning("Admin panel locked. Set ADMIN_USER_ID or ADMIN_USER_IDS to enable it.")
 
-    # Render (aur PORT env var dene waali koi bhi service) ke liye
-    # healthcheck server — agar PORT set nahi hai (jaise VPS/Oracle par)
-    # to ye khud-ba-khud skip ho jaata hai.
+    primary = (MAIN_BOT_TOKEN or "").strip()
+    secondary = (NEW_BOT_TOKEN or "").strip()
+    if not primary or primary.startswith("PASTE_"):
+        raise RuntimeError("MAIN_BOT_TOKEN is missing")
+    tokens = {"MAIN_BOT_TOKEN": primary}
+    if secondary and not secondary.startswith("PASTE_"):
+        if primary == secondary:
+            raise RuntimeError("Use a different NEW_BOT_TOKEN or leave it empty for single-bot mode")
+        tokens["NEW_BOT_TOKEN"] = secondary
 
-    global OLD_BOT_ID
-    if not MAIN_BOT_TOKEN or MAIN_BOT_TOKEN.startswith("PASTE_"):
-        raise RuntimeError("MAIN_BOT_TOKEN (old bot token) is missing")
-    if not NEW_BOT_TOKEN or NEW_BOT_TOKEN.startswith("PASTE_"):
-        raise RuntimeError("NEW_BOT_TOKEN (new Premium bot token) is missing")
-    if MAIN_BOT_TOKEN == NEW_BOT_TOKEN:
-        raise RuntimeError("MAIN_BOT_TOKEN and NEW_BOT_TOKEN must be two different bot tokens")
+    # Close every session even if Telegram authentication or schema validation fails.
+    async with AsyncExitStack() as sessions:
+        bots = []
+        for name, token in tokens.items():
+            try:
+                client = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
+                bots.append(await sessions.enter_async_context(client))
+            except TokenValidationError:
+                raise RuntimeError(f"Invalid {name} format. Check the token from BotFather.") from None
+        identities = await asyncio.gather(*(bot.get_me() for bot in bots))
+        if len({me.id for me in identities}) != len(bots):
+            raise RuntimeError("MAIN_BOT_TOKEN and NEW_BOT_TOKEN must belong to different bots")
 
-    old_bot = Bot(token=MAIN_BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-    new_bot = Bot(token=NEW_BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-    old_me, new_me = await asyncio.gather(old_bot.get_me(), new_bot.get_me())
-    OLD_BOT_ID = old_me.id
-    if old_me.id == new_me.id:
-        raise RuntimeError("Old and new bot tokens resolve to the same Telegram bot")
+        # A single manager handles checkout itself and must never redirect to a migration target.
+        OLD_BOT_ID = identities[0].id if len(bots) == 2 else None
+        await access.initialize(identities[-1].username)
+        logger.info("Starting %s mode. Premium checkout via @%s",
+                    "dual-bot" if OLD_BOT_ID else "single-bot", identities[-1].username)
 
-    await access.initialize(new_me.username)
-    _workers_boot_task = asyncio.create_task(worker_manager.start_all_saved_workers())
-    logger.info("Legacy bot online: @%s (%s)", old_me.username, old_me.id)
-    logger.info("New Premium bot online: @%s (%s)", new_me.username, new_me.id)
-    logger.info("Starting both bots in one polling process...")
+        for bot, me in zip(bots, identities):
+            logger.info("Manager bot online: @%s (%s)", me.username, me.id)
+            try:
+                await bot.delete_webhook(drop_pending_updates=False)
+            except TelegramAPIError as exc:
+                logger.warning("Webhook removal failed for @%s: %s", me.username, exc)
 
-    # Scheduled announcements and migration broadcasts are sent through old bot.
-    asyncio.create_task(scheduled_broadcast_worker(old_bot))
-    asyncio.create_task(worker_manager.keepalive_loop())
-
-    for bot, label in ((old_bot, "old"), (new_bot, "new")):
-        try:
-            await bot.delete_webhook(drop_pending_updates=False)
-        except Exception as e:
-            logger.warning("%s bot delete_webhook failed: %s", label, e)
-
-    # aiogram Dispatcher supports polling multiple Bot instances concurrently.
-    # All existing handlers/features work on both; /start migration notice is
-    # deliberately restricted to OLD_BOT_ID above.
-    _spawn(access.monitor(new_bot, old_bot))
-    _spawn(access.notify_existing(new_bot, old_bot))
-    await dp.start_polling(old_bot, new_bot, close_bot_session=True)
+        _workers_boot_task = asyncio.create_task(worker_manager.start_all_saved_workers())
+        _spawn(scheduled_broadcast_worker(bots[0]))
+        _spawn(worker_manager.keepalive_loop())
+        _spawn(access.monitor(*reversed(bots)))
+        _spawn(access.notify_existing(*reversed(bots)))
+        await dp.start_polling(*bots, close_bot_session=False)
 
 
 if __name__ == "__main__":

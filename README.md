@@ -65,8 +65,8 @@ pip install -r requirements.txt
 daalein:
 
 ```python
-MAIN_BOT_TOKEN = "OLD_BOT_TOKEN_FROM_BOTFATHER"
-NEW_BOT_TOKEN = "NEW_PREMIUM_BOT_TOKEN_FROM_BOTFATHER"
+MAIN_BOT_TOKEN = "BOT_TOKEN_FROM_BOTFATHER"
+NEW_BOT_TOKEN = ""  # optional second bot
 SUPABASE_URL = "https://xxxxxxxxxxxx.supabase.co"
 SUPABASE_KEY = "eyJhbGciOi....."   # service_role key
 ```
@@ -74,8 +74,7 @@ SUPABASE_KEY = "eyJhbGciOi....."   # service_role key
 ya environment variables se (recommended for production):
 
 ```bash
-export MAIN_BOT_TOKEN="OLD_BOT_TOKEN_FROM_BOTFATHER"
-export NEW_BOT_TOKEN="NEW_PREMIUM_BOT_TOKEN_FROM_BOTFATHER"
+export MAIN_BOT_TOKEN="BOT_TOKEN_FROM_BOTFATHER"
 export SUPABASE_URL="https://xxxxxxxxxxxx.supabase.co"
 export SUPABASE_KEY="eyJhbGciOi....."
 ```
@@ -86,15 +85,16 @@ export SUPABASE_KEY="eyJhbGciOi....."
 python main.py
 ```
 
-### Render dual-bot deployment
-Set these required Environment Variables in the same Render Web Service:
-- `MAIN_BOT_TOKEN` = old/legacy bot token (migration sender)
-- `NEW_BOT_TOKEN` = new Premium bot token (upgraded bot)
-- `SUPABASE_URL` = Supabase project URL
-- `SUPABASE_KEY` = Supabase service-role key
-- `ADMIN_USER_ID` = your numeric Telegram user ID
+### Render deployment
 
-Both bot tokens must be different and both bots must be controlled by you. The old bot continues to send migration notices; the new bot runs the same reaction-bot handlers without showing the migration notice. No second Render service is required. Keep the existing Render start command `python main.py`.
+For **one manager bot**, set `MAIN_BOT_TOKEN`, `SUPABASE_URL`, `SUPABASE_KEY`
+(service role) and `ADMIN_USER_ID` in the Render Web Service. Leave
+`NEW_BOT_TOKEN` unset or empty. The main bot handles Premium checkout,
+worker links and scheduled broadcasts. Automatic old-to-new migration is
+disabled. See [Premium setup](#required-premium-access) for SQL and payment keys.
+
+For **two manager bots**, also set `NEW_BOT_TOKEN` to a different bot's token.
+Use the same service and start command `python main.py` in either mode.
 
 ## 4. Kaise use karein
 
@@ -369,9 +369,9 @@ Analytics writes are best-effort: a Supabase analytics outage will not stop reac
 - Telegram may reject custom reaction IDs or reactions disallowed by chat settings; the worker falls back to 👍 for invalid custom reaction IDs.
 - Back up Supabase before replacing deployed code. Preserve your existing `.env` / host environment variables.
 
-## Dual-bot deployment + old-to-new migration (one Render service)
+## Optional dual-bot deployment and migration
 
-This project runs **both manager bots in the same Python process and the same Render Web Service**:
+When a second token is set, both bots run in one Python process on Render.
 - `MAIN_BOT_TOKEN` = old/legacy bot. Its `/start` sends the migration announcement when enabled.
 - `NEW_BOT_TOKEN` = new Premium-owned bot. It runs the same upgraded reaction-bot application and does not show the migration notice.
 - Both bots share the same Supabase database, worker-bot fleet, admin IDs, settings, users and features.
@@ -383,7 +383,7 @@ Set these Render Environment Variables in the one existing Web Service:
 - `SUPABASE_KEY` — Supabase service-role key
 - `ADMIN_USER_ID` — your numeric Telegram user ID
 
-Keep Build Command `pip install -r requirements.txt` and Start Command `python main.py`. Do not create a second Render service for the two manager bots. At startup, the app validates both tokens and logs the usernames of both bots. If either token is invalid/missing, the process exits with a clear error rather than silently running only one bot.
+Keep Build Command `pip install -r requirements.txt` and Start Command `python main.py`. Do not create a second Render service for the two manager bots. At startup, the app validates both tokens and logs the usernames of both bots. A duplicate or invalid second token stops startup. Leave the second token empty for single-bot mode.
 
 Open `/admin` in the **old bot** → **Old → New Bot Migration**:
 1. Set the public destination link (`https://t.me/YourNewBot`).
@@ -397,9 +397,9 @@ Both bots accept `/start` and run the existing reaction manager features. The ne
 ## Required Premium access
 
 One verified payment unlocks the selected term for the payer’s Telegram user ID
-across both main bots and all workers. Admin accounts are exempt. Channel and
+across the configured main bots and all workers. Admin accounts are exempt. Channel and
 group reactions require an active worker owner. Unpaid visitors see the
-Premium notice on /start. Workers direct checkout to the new main bot.
+Premium notice on /start. Workers direct checkout to the second manager when configured, otherwise to the main bot.
 Use /premium to check access and /paysupport for payment help.
 
 **Review before deployment.** Telegram [requires Stars for digital goods and
