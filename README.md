@@ -393,3 +393,59 @@ Open `/admin` in the **old bot** → **Old → New Bot Migration**:
 5. Use **Send to All Existing Users** to broadcast through the old bot to stored, non-banned users. Blocked users cannot receive messages; failed deliveries are counted.
 
 Both bots accept `/start` and run the existing reaction manager features. The new bot does not redirect users back to itself. No additional SQL migration is required for dual-token polling; retain and back up your existing Supabase database. Telegram polling is used for both manager bots, while worker bot webhooks/keepalive continue through the existing HTTP server.
+
+## Required Premium access
+
+One verified payment unlocks lifetime access for the payer’s Telegram user ID
+across both main bots and all workers. Admin accounts are exempt. Channel and
+group reactions require an active worker owner. Unpaid visitors see the
+Premium notice on /start. Workers direct checkout to the new main bot.
+Use /premium to check access and /paysupport for payment help.
+
+**Review before deployment.** Telegram [requires Stars for digital goods and
+services sold inside bots](https://core.telegram.org/bots/payments-stars).
+This implementation uses only third-party checkout. Using it for in-bot
+digital access risks Telegram restrictions. Confirm applicable platform and
+merchant terms before enabling it. There is no automatic migration of legacy
+purchases or voluntary contributions.
+
+### Setup
+
+1. Apply the **Required Premium access** section at the end of
+   `supabase_schema.sql` in Supabase before starting this revision. The
+   backend requires a service-role key. Keep this key and merchant secrets
+   in private server environment variables.
+2. Set `ADMIN_USER_ID` and a working `support_username` in the admin panel.
+   Configure one or both methods. Missing credential pairs hide that method.
+
+| Method | Server credentials | Price |
+| --- | --- | --- |
+| Razorpay single-use UPI QR | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | `PREMIUM_INR` defaults to 49 |
+| Binance Pay merchant checkout | `BINANCE_PAY_CERT_SN`, `BINANCE_PAY_SECRET` | `PREMIUM_USDT` defaults to 1 |
+
+3. Use positive prices with at most two decimal places within each provider’s
+   limits. Enable dynamic UPI QR codes on the Razorpay merchant account and
+   order creation and query access for Binance Pay. Allow outbound HTTPS to
+   api.razorpay.com and bpay.binanceapi.com. Keep the server clock synchronized
+   for signed Binance Pay requests.
+4. Run `python -B -m unittest` for offline tests. Use separate development bots,
+   merchant test credentials where available, and an isolated Supabase project
+   for integration testing. A verified test payment also grants access.
+5. Run one instance of `python main.py`. **When a payment method is configured,
+   startup sends a Premium notice to existing unpaid, non-banned users.**
+   Successfully delivered notices are recorded in `premium_notices`. If no
+   provider is configured, new purchases and announcements are disabled.
+   Unpaid users remain locked out.
+
+### Verification
+
+The bot reuses the same pending order until payment or provider-confirmed
+expiry. Checkouts request a 30-minute lifetime. The user can tap **Check
+payment** or wait for the background check (roughly every 30 seconds).
+Pending orders survive restarts. Keep bot IDs and merchant accounts stable.
+Razorpay requires a matching fixed QR and a captured INR payment. Binance Pay
+requires a matching merchant order, prepay ID, amount, USDT currency and PAID
+status. Screenshots and user-supplied transaction IDs never grant access.
+Refunds and disputes after activation require manual review. To revoke access,
+set the relevant paid order to closed after confirming the reversal with the
+merchant. Worker owner status may be cached for up to 30 seconds.

@@ -73,6 +73,7 @@ from aiogram.exceptions import (
 from aiogram.utils.token import TokenValidationError
 
 import db
+import access
 import worker_manager
 from ui import IKB, KB, auto_style
 from config import (
@@ -113,6 +114,7 @@ def _build_admin_ids() -> set[int]:
 
 
 ADMIN_IDS = _build_admin_ids()
+access.ADMINS.update(ADMIN_IDS)
 
 
 def _admin_check(user_id: int) -> bool:
@@ -454,7 +456,10 @@ async def _notify_admins_new_user(bot: Bot, user, referrer_id: int | None = None
 
 # ---------- Basic commands ----------
 
-@dp.message(Command("start"))
+access.register(dp, main=True)
+
+
+@dp.message(Command("start"), flags={"premium_public": True})
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject):
     await state.clear()
 
@@ -488,6 +493,9 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject)
                     message.bot, message.from_user, referrer_id if is_new_user else None
                 )
             )
+
+        if not await access.active(message.from_user.id):
+            return await access.prompt(message, main=True)
 
         # Optional old-to-new bot migration notice. This runs in the SAME
         # reaction-bot process; reaction workers and all existing features stay active.
@@ -3466,7 +3474,6 @@ async def main():
     # Background me chalao: hazaaron worker bots hone par bhi main bot turant
     # polling shuru kar de.
     global _workers_boot_task
-    _workers_boot_task = asyncio.create_task(worker_manager.start_all_saved_workers())
 
     if ADMIN_IDS:
         logger.info(f"Admin Panel active for user id(s): {sorted(ADMIN_IDS)}")
@@ -3495,6 +3502,8 @@ async def main():
     if old_me.id == new_me.id:
         raise RuntimeError("Old and new bot tokens resolve to the same Telegram bot")
 
+    await access.initialize(new_me.username)
+    _workers_boot_task = asyncio.create_task(worker_manager.start_all_saved_workers())
     logger.info("Legacy bot online: @%s (%s)", old_me.username, old_me.id)
     logger.info("New Premium bot online: @%s (%s)", new_me.username, new_me.id)
     logger.info("Starting both bots in one polling process...")
@@ -3512,6 +3521,8 @@ async def main():
     # aiogram Dispatcher supports polling multiple Bot instances concurrently.
     # All existing handlers/features work on both; /start migration notice is
     # deliberately restricted to OLD_BOT_ID above.
+    _spawn(access.monitor(new_bot, old_bot))
+    _spawn(access.notify_existing(new_bot, old_bot))
     await dp.start_polling(old_bot, new_bot, close_bot_session=True)
 
 

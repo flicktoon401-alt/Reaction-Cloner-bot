@@ -286,3 +286,32 @@ revoke all on function record_worker_reaction_event(text, bigint, boolean, text)
 revoke all on function record_worker_reaction_event(text, bigint, boolean, text) from anon;
 revoke all on function record_worker_reaction_event(text, bigint, boolean, text) from authenticated;
 grant execute on function record_worker_reaction_event(text, bigint, boolean, text) to service_role;
+
+-- Required Premium access. Only the backend can read or update checkout data.
+create table if not exists public.premium_orders (
+    reference text primary key,
+    user_id bigint not null,
+    bot_id bigint not null,
+    provider text not null,
+    provider_id text not null,
+    amount numeric(12,2) not null check (amount > 0),
+    currency text not null,
+    url text not null,
+    status text not null default 'pending' check (status in ('pending','paid','closed')),
+    created_at timestamptz not null default now(),
+    unique(provider, provider_id),
+    check ((provider = 'Razorpay' and currency = 'INR')
+        or (provider = 'Binance Pay' and currency = 'USDT'))
+);
+create unique index if not exists premium_one_active_order
+    on public.premium_orders(user_id) where status in ('pending','paid');
+create index if not exists premium_pending_orders
+    on public.premium_orders(bot_id, reference) where status = 'pending';
+create table if not exists public.premium_notices (
+    user_id bigint primary key,
+    sent_at timestamptz not null default now()
+);
+alter table public.premium_orders enable row level security;
+alter table public.premium_notices enable row level security;
+revoke all on public.premium_orders, public.premium_notices from public, anon, authenticated;
+grant select, insert, update on public.premium_orders, public.premium_notices to service_role;

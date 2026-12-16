@@ -49,6 +49,7 @@ from aiogram.types import (
 )
 
 import db
+import access
 from ui import IKB
 from config import MAIN_BOT_TOKEN, ADMIN_USER_ID, ADMIN_USER_IDS
 
@@ -406,8 +407,12 @@ def _build_dispatcher() -> Dispatcher:
     isliye ek hi Dispatcher hazaaron bots ke liye reuse ho sakta hai."""
     dp = Dispatcher()
 
+    access.register(dp)
+
     @dp.message(Command("start"))
     async def on_start(message: Message, bot: Bot):
+        if not message.from_user or not await access.active(message.from_user.id):
+            return await access.prompt(message)
         token = bot.token
         row = await _get_row_safe(token, cached=False)
 
@@ -440,6 +445,8 @@ def _build_dispatcher() -> Dispatcher:
     async def on_added_to_chat(message: Message, bot: Bot):
         for member in message.new_chat_members:
             if member.id == bot.id:
+                if not await access.owner_active(await _get_row_safe(bot.token)):
+                    return await access.prompt(message)
                 await message.answer(
                     "✅ <b>Successfully Added!</b>\n\n"
                     "Please promote me to <b>admin</b> so I can react to new "
@@ -448,6 +455,8 @@ def _build_dispatcher() -> Dispatcher:
 
     async def _handle_reactable(message: Message, bot: Bot):
         row = await _get_row_safe(bot.token)
+        if not await access.owner_active(row):
+            return
         enabled, reactions, smart = await _chat_reaction_config(bot.token, message, row)
         if not enabled:
             return
