@@ -74,6 +74,7 @@ from aiogram.utils.token import TokenValidationError
 
 import db
 import access
+import premium_admin
 import worker_manager
 from ui import IKB, KB, auto_style
 from config import (
@@ -1173,6 +1174,9 @@ async def on_mb_removeconfirm(callback: CallbackQuery, state: FSMContext):
 
 # ---------- Advanced Admin Panel ----------
 
+premium_admin.register(dp)
+
+
 def _admin_home_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -1195,6 +1199,7 @@ def _admin_home_kb() -> InlineKeyboardMarkup:
                 IKB(text="🚫 Ban User", callback_data="adm:ban"),
                 IKB(text="✅ Unban User", callback_data="adm:unban"),
             ],
+            [IKB(text="💎 Premium Settings", callback_data="adm:premium", style="primary")],
             [IKB(text="💰 Refer & Earn", callback_data="adm:refer", style="success")],
             [IKB(text="📥 Export Users", callback_data="adm:exportusers")],
             [IKB(text="🌐 Main Bot Force Join", callback_data="adm:mainfj")],

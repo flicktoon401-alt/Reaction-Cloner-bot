@@ -3,6 +3,7 @@ import asyncio
 import html
 import logging
 import time
+from datetime import datetime, timezone
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 from aiogram.filters import Command
@@ -16,21 +17,38 @@ from ui import IKB
 log = logging.getLogger(__name__)
 ADMINS = set()
 issuer_name = None
-NOTICE = (
-    "💎 <b>Premium access required</b>\n\n"
+DEFAULT_NOTICE = (
     "Thank you for using Reaction Bot Pro. Every reaction takes just a moment, "
     "but keeping your bots online around the clock comes with ongoing hosting costs.\n\n"
-    "Your one-time payment helps cover those costs and keeps the service running. "
-    "We’re grateful for your support.\n\n"
-    "<b>Lifetime access</b> covers your Telegram account across the main bot and all worker bots. "
-    "Automatic reactions are paused until the worker owner activates Premium.\n\n"
-    "For payment assistance, use /paysupport."
+    "Your payment helps cover those costs and keeps the service running. "
+    "We’re grateful for your support."
 )
-THANKS = ("💛 <b>Thank you for supporting Reaction Bot Pro!</b>\n\n"
-          "Your payment is confirmed. Premium is active across all bots for this account. "
-          "Send /start to continue.")
-ACTIVE = "💎 Premium is active. Send /start to continue."
+DEFAULT_THANKS = "💛 Thank you for supporting Reaction Bot Pro!"
 _owner_cache = {}
+
+
+def notice(config):
+    body = html.escape(config["notice"] or DEFAULT_NOTICE)
+    duration = premium.term_label(config["term"])
+    return (
+        f"💎 <b>Premium access required</b>\n\n{body}\n\n"
+        f"<b>Access duration · {duration}</b>\n"
+        "One payment covers your Telegram account across the main bot and all worker bots. "
+        "Automatic reactions are paused until the worker owner activates Premium.\n\n"
+        "For payment assistance, use /paysupport."
+    )
+
+
+def active_text(order):
+    if order.get("expires_at"):
+        end = datetime.fromisoformat(order["expires_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
+        return f"💎 Premium is active until <b>{end:%d %b %Y, %H:%M UTC}</b>. Send /start to continue."
+    return "💎 Lifetime Premium is active. Send /start to continue."
+
+
+def receipt(config, order):
+    thanks = html.escape(config["thanks"] or DEFAULT_THANKS)
+    return f"<b>{thanks}</b>\n\nYour payment is confirmed.\n{active_text(order)}"
 
 
 async def initialize(username):
@@ -38,33 +56,36 @@ async def initialize(username):
     global issuer_name
     issuer_name = username
     sb = await db.get_client()
-    for table in (premium.TABLE, "premium_notices"):
-        await sb.table(table).select("user_id").limit(1).execute()
+    await premium.check_schema(sb)
+    await sb.table("premium_notices").select("user_id").limit(1).execute()
 
 
-async def active(uid):
+async def active(uid, *, owner=False):
     if uid in ADMINS:
         return True
-    sb = await db.get_client()
-    result = (await sb.table(premium.TABLE).select("reference").eq("user_id", uid)
-              .eq("status", "paid").limit(1).execute())
-    return bool(result.data)
+    order = await premium.current(uid)
+    allowed = bool(order and order["status"] == "paid")
+    if owner:
+        ttl = 30
+        if allowed and order.get("expires_at"):
+            end = datetime.fromisoformat(order["expires_at"].replace("Z", "+00:00"))
+            ttl = min(ttl, (end - datetime.now(timezone.utc)).total_seconds())
+        _owner_cache[uid] = (time.monotonic() + ttl, allowed)
+    return allowed
 
 
 async def owner_active(row):
     if not row or not row.get("owner_id"):
         return False
     uid = int(row["owner_id"])
-    now = time.monotonic()
     expires, allowed = _owner_cache.get(uid, (0, False))
-    if expires <= now:
-        allowed = await active(uid)
-        _owner_cache[uid] = (now + 30, allowed)
+    if expires <= time.monotonic():
+        return await active(uid, owner=True)
     return allowed
 
 
-def keyboard(direct=False):
-    plans = premium.plans()
+def keyboard(config, direct=False):
+    plans = premium.plans(config)
     if not plans:
         return None
     if not direct:
@@ -74,13 +95,16 @@ def keyboard(direct=False):
     rows = []
     for name, (amount, currency) in plans.items():
         label = "Razorpay UPI QR" if name == "Razorpay" else name
-        rows.append([IKB(text=f"{label} · {amount} {currency}", callback_data=f"pay:{name}:{amount}")])
+        rows.append([IKB(text=f"{label} · {amount} {currency}", callback_data=f"pay:{name}:{amount}:{config['term']}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def prompt(message, *, main=False):
-    markup = keyboard(direct=main and message.chat.type == "private")
-    text = NOTICE if markup else NOTICE + "\n\nPayments are currently unavailable. Please try again later."
+    config = await premium.settings()
+    markup = keyboard(config, direct=main and message.chat.type == "private")
+    text = notice(config)
+    if not markup:
+        text += "\n\nPayments are currently unavailable. Please try again later."
     await message.answer(text, reply_markup=markup)
 
 
@@ -90,8 +114,13 @@ async def support(message):
 
 
 async def status(message, main_dispatcher):
-    if await active(message.from_user.id):
-        return await message.answer(ACTIVE)
+    if message.from_user.id in ADMINS:
+        return await message.answer("Admin access is active. Send /admin to manage Premium.")
+    order = await premium.current(message.from_user.id)
+    if order and order["status"] == "paid":
+        return await message.answer(active_text(order))
+    if order and main_dispatcher and message.chat.type == "private":
+        return await send_order(message, order)
     await prompt(message, main=main_dispatcher)
 
 
@@ -103,7 +132,8 @@ async def send_order(message, order):
         [IKB(text="Check payment", callback_data="pay:check")],
     ])
     instruction = "Scan this QR with your UPI app." if razor else "Open Binance Pay to complete your payment."
-    text = (f"<b>Lifetime Premium · {order['amount']} {order['currency']}</b>\n\n{instruction}\n"
+    duration = premium.term_label(order.get("access_term", "lifetime"))
+    text = (f"<b>Premium · {duration} · {order['amount']} {order['currency']}</b>\n\n{instruction}\n"
             "This order is valid for 30 minutes from creation. We verify payments automatically. "
             "If you’ve already paid, please wait for confirmation and avoid paying twice.")
     if razor:
@@ -119,7 +149,8 @@ async def reconcile(order, bot):
     result = await premium.settle(order)
     if result == "paid":
         _owner_cache.pop(order["user_id"], None)
-        await bot.send_message(order["user_id"], THANKS)
+        config = await premium.settings()
+        await bot.send_message(order["user_id"], receipt(config, order))
     return result
 
 
@@ -132,15 +163,20 @@ async def payment_callback(callback, bot):
         return await callback.answer("Access suspended.", show_alert=True)
     checking = callback.data == "pay:check"
     if not checking:
-        provider, _, shown = callback.data[4:].partition(":")
-        plan = premium.plans().get(provider)
-        if not plan or shown != plan[0]:
+        provider, _, quote = callback.data[4:].partition(":")
+        shown, _, term = quote.partition(":")
+        config = await premium.settings()
+        plan = premium.plans(config).get(provider)
+        # Buttons sent before terms were added always advertised lifetime access.
+        if not plan or shown != plan[0] or (term or "lifetime") != config["term"]:
             return await callback.answer("Open /premium to see current payment options.", show_alert=True)
     await callback.answer()
     try:
         order = await premium.current(uid)
-        if uid in ADMINS or (order and order["status"] == "paid"):
-            return await message.answer(ACTIVE)
+        if uid in ADMINS:
+            return await message.answer("Admin access is active.")
+        if order and order["status"] == "paid":
+            return await message.answer(active_text(order))
         if checking:
             if not order:
                 return await message.answer("No pending order. Open /premium to get started.")
@@ -153,10 +189,12 @@ async def payment_callback(callback, bot):
                 return await message.answer("Your order has been updated. Check /premium for your status.")
             return
         if not order:
-            order = await premium.create(uid, bot.id, provider, *plan)
-        elif order["provider"] != provider:
+            order = await premium.create(uid, bot.id, provider, *plan, config["term"])
+        elif (order["provider"] != provider or order.get("access_term", "lifetime") != config["term"]
+              or premium.price(str(order["amount"])) != plan[0]):
             return await message.answer(
-                "You already have a pending order. Please wait for it to expire before switching methods.")
+                "Your pending order keeps its original price and duration. Open /premium to view it "
+                "or wait for it to expire before choosing a new one.")
         await send_order(message, order)
     except Exception as exc:
         log.warning("Premium checkout unavailable (%s)", type(exc).__name__)
@@ -218,7 +256,9 @@ async def monitor(*clients):
 
 async def notify_existing(*bots):
     """One notice per reachable unpaid account across restarts and main bots."""
-    markup = keyboard(direct=True)
+    config = await premium.settings()
+    text = notice(config)
+    markup = keyboard(config, direct=True)
     if not markup:
         log.warning("No payment providers configured. Skipping Premium notices.")
         return
@@ -234,10 +274,10 @@ async def notify_existing(*bots):
                 for bot in bots:
                     try:
                         await asyncio.sleep(0.08)
-                        await bot.send_message(uid, NOTICE, reply_markup=markup)
+                        await bot.send_message(uid, text, reply_markup=markup)
                     except TelegramRetryAfter as exc:
                         await asyncio.sleep(exc.retry_after + 1)
-                        await bot.send_message(uid, NOTICE, reply_markup=markup)
+                        await bot.send_message(uid, text, reply_markup=markup)
                     except (TelegramForbiddenError, TelegramBadRequest):
                         continue
                     await sb.table("premium_notices").upsert({"user_id": uid}).execute()

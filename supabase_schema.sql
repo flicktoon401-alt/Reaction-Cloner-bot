@@ -315,3 +315,16 @@ alter table public.premium_orders enable row level security;
 alter table public.premium_notices enable row level security;
 revoke all on public.premium_orders, public.premium_notices from public, anon, authenticated;
 grant select, insert, update on public.premium_orders, public.premium_notices to service_role;
+
+-- Premium plan editor. Safe to apply to existing orders and to fresh installs.
+alter table public.premium_orders add column if not exists access_term text not null default 'lifetime';
+alter table public.premium_orders add column if not exists paid_at timestamptz;
+alter table public.premium_orders add column if not exists expires_at timestamptz;
+
+create table if not exists public.premium_settings (
+    key text primary key check (key in ('inr', 'usdt', 'term', 'inr_enabled', 'usdt_enabled', 'notice', 'thanks')),
+    value text not null
+);
+alter table public.premium_settings enable row level security;
+revoke all on public.premium_settings from public, anon, authenticated;
+grant select, insert, update on public.premium_settings to service_role;

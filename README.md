@@ -396,7 +396,7 @@ Both bots accept `/start` and run the existing reaction manager features. The ne
 
 ## Required Premium access
 
-One verified payment unlocks lifetime access for the payer’s Telegram user ID
+One verified payment unlocks the selected term for the payer’s Telegram user ID
 across both main bots and all workers. Admin accounts are exempt. Channel and
 group reactions require an active worker owner. Unpaid visitors see the
 Premium notice on /start. Workers direct checkout to the new main bot.
@@ -436,6 +436,33 @@ purchases or voluntary contributions.
    Successfully delivered notices are recorded in `premium_notices`. If no
    provider is configured, new purchases and announcements are disabled.
    Unpaid users remain locked out.
+
+### Edit Premium in Telegram
+
+**Upgrading an existing Premium installation?** Run the **Premium plan editor**
+section at the bottom of `supabase_schema.sql` in the Supabase SQL Editor and
+restart the bot once. Existing lifetime purchases and pending checkouts keep
+their original terms. Until this migration is applied, installations with
+the previous lifetime schema continue in lifetime mode with the editor disabled.
+
+In a private chat with either main bot, open **/admin → Premium Settings**.
+One offer applies to all users. Admins can edit both prices, enable or disable
+each payment method, edit the introduction and thank-you text, preview the
+messages, then select **Save changes** or **Discard**. Saved prices override
+the environment defaults. Credentials stay on the server. Disabling both
+payment methods pauses new sales while the access requirement stays in place.
+
+**Access duration** offers Lifetime, 1, 3 or 6 months, and 1 year. You can also
+type a positive whole number with a unit, such as `12 hours`, `10 days`,
+`2 weeks`, `5 months` or `2 years`. A month is a calendar month in UTC.
+For instance, January 31 becomes February 28 or 29. Use `30 days` for a fixed
+30-day term. Lifetime is the initial default.
+
+Saved changes apply immediately to new orders. Old payment buttons with a
+different price or duration require a fresh /premium request. Pending orders
+retain the price and duration shown at checkout. Access starts when payment
+is verified. The receipt and /premium show the expiry in UTC. Users can buy
+again after expiry. There is no automatic charge or renewal.
 
 ### Verification
 

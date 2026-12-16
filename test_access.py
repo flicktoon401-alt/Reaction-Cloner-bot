@@ -16,6 +16,9 @@ import worker_manager
 class PremiumTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(patch.object(access, "issuer_name", "CentralBot"))
+        self.config = premium.defaults()
+        self.enterContext(patch("premium.settings", return_value=self.config))
+        self.enterContext(patch("premium.current", return_value=None))
         self.enterContext(patch("premium.plans", return_value={
             "Razorpay": ("49.00", "INR"), "Binance Pay": ("1.00", "USDT")}))
         self.order = dict(reference="ref", provider="Razorpay", url="https://example.com/qr",
@@ -54,20 +57,20 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             self.calls.assert_awaited_once()
             msg = self.calls.await_args.args[0]
             self.assertIsInstance(msg, SendMessage)
-            self.assertEqual(msg.text, access.NOTICE)
+            self.assertEqual(msg.text, access.notice(self.config))
             self.assertEqual([row[0].callback_data for row in msg.reply_markup.inline_keyboard],
-                             ["pay:Razorpay:49.00", "pay:Binance Pay:1.00"])
+                             ["pay:Razorpay:49.00:lifetime", "pay:Binance Pay:1.00:lifetime"])
         for text in ["/start", "/premium"]:
             await self.dp.feed_update(self.worker, self.update(text))
             link = self.calls.await_args.args[0]
             self.assertIsInstance(link, SendMessage)
-            self.assertEqual(link.text, access.NOTICE)
+            self.assertEqual(link.text, access.notice(self.config))
             self.assertEqual(link.reply_markup.inline_keyboard[0][0].url, "https://t.me/CentralBot?start=premium")
 
     async def test_qr_checkout(self):
         with patch("premium.current", return_value=None), patch("premium.create", return_value=self.order) as create:
             await main.dp.feed_update(self.bot, self.callback("pay:Razorpay:49.00"))
-        create.assert_awaited_once_with(77, 123, "Razorpay", "49.00", "INR")
+        create.assert_awaited_once_with(77, 123, "Razorpay", "49.00", "INR", "lifetime")
         output = self.calls.await_args.args[0]
         self.assertIsInstance(output, SendPhoto)
         self.assertEqual(output.photo, self.order["url"])
@@ -77,7 +80,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
         order = dict(self.order, provider="Binance Pay", currency="USDT", amount=1, url="https://pay.binance.com/test")
         with patch("premium.current", return_value=None), patch("premium.create", return_value=order) as create:
             await main.dp.feed_update(self.bot, self.callback("pay:Binance Pay:1.00"))
-        create.assert_awaited_once_with(77, 123, "Binance Pay", "1.00", "USDT")
+        create.assert_awaited_once_with(77, 123, "Binance Pay", "1.00", "USDT", "lifetime")
         msg = self.calls.await_args.args[0]
         self.assertEqual(msg.reply_markup.inline_keyboard[0][0].url, order["url"])
 
@@ -93,7 +96,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("pending", self.calls.await_args.args[0].text)
             current.return_value = dict(self.order, status="paid")
             await main.dp.feed_update(self.bot, self.callback("pay:Razorpay:49.00"))
-            self.assertEqual(self.calls.await_args.args[0].text, access.ACTIVE)
+            self.assertEqual(self.calls.await_args.args[0].text, access.active_text(current.return_value))
             create.assert_not_awaited()
 
     async def test_payment_check_is_bound_to_sender(self):
@@ -112,7 +115,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 await access.reconcile(self.order, bot)
         self.assertNotIn(77, access._owner_cache)
-        bot.send_message.assert_awaited_once_with(77, access.THANKS)
+        bot.send_message.assert_awaited_once_with(77, access.receipt(self.config, self.order))
 
     async def test_resume_pending_orders(self):
         bot = AsyncMock()
@@ -124,7 +127,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
                 await access.monitor(bot)
         pending.assert_awaited_once_with([123])
         settle.assert_awaited_once_with(self.order)
-        bot.send_message.assert_awaited_once_with(77, access.THANKS)
+        bot.send_message.assert_awaited_once_with(77, access.receipt(self.config, self.order))
 
     async def test_disabled_providers_do_not_send_notices_or_grant_access(self):
         bot = AsyncMock()
@@ -139,7 +142,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
     async def test_unpaid_callbacks_cannot_bypass_gate(self):
         for dp, bot, data in [(main.dp, self.bot, "mainfj:check"), (self.dp, self.worker, "check_join")]:
             await dp.feed_update(bot, self.callback(data))
-            self.assertEqual(self.calls.await_args.args[0].text, access.NOTICE)
+            self.assertEqual(self.calls.await_args.args[0].text, access.notice(self.config))
 
     async def test_paid_main_and_worker(self):
         self.active.return_value = True
@@ -162,7 +165,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
              patch("worker_manager._react_to_post") as react:
             await self.dp.feed_update(self.worker,update)
             react.assert_not_awaited()
-            self.active.assert_awaited_with(88)
+            self.active.assert_awaited_with(88, owner=True)
             self.active.return_value = True
             access._owner_cache.clear()
             await self.dp.feed_update(self.worker,update)
