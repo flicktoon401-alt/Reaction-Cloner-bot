@@ -1,4 +1,5 @@
 """Merchant API clients and persistent Premium orders."""
+import asyncio
 import base64
 import calendar
 import hashlib
@@ -78,7 +79,7 @@ def expiry(start, term):
 def defaults():
     return {"inr": os.getenv("PREMIUM_INR", "49"), "usdt": os.getenv("PREMIUM_USDT", "1"),
             "term": "lifetime", "inr_enabled": "on", "usdt_enabled": "on",
-            "notice": "", "thanks": ""}
+            "notice": "", "thanks": "", "button": ""}
 
 
 async def check_schema(sb):
@@ -100,16 +101,24 @@ async def settings():
     if legacy_schema:
         return defaults()
     sb = await db.get_client()
-    rows = (await sb.table("premium_settings").select("key,value").execute()).data
+    # Display labels use the existing global UI settings. Pricing remains service-role only.
+    result, label = await asyncio.gather(
+        sb.table("premium_settings").select("key,value").execute(),
+        db.get_setting("premium_button_text", ""),
+    )
     config = defaults()
-    config.update({row["key"]: row["value"] for row in rows if row["key"] in config})
+    config.update({row["key"]: row["value"] for row in result.data if row["key"] in config})
+    config["button"] = label
     return config
 
 
 async def save_settings(changes):
-    sb = await db.get_client()
-    rows = [{"key": key, "value": value} for key, value in changes.items()]
-    await sb.table("premium_settings").upsert(rows, on_conflict="key").execute()
+    if "button" in changes:
+        await db.set_setting("premium_button_text", changes["button"])
+    rows = [{"key": key, "value": value} for key, value in changes.items() if key != "button"]
+    if rows:
+        sb = await db.get_client()
+        await sb.table("premium_settings").upsert(rows, on_conflict="key").execute()
 
 
 def plans(config=None):

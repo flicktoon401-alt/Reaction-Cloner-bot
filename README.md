@@ -452,6 +452,23 @@ messages, then select **Save changes** or **Discard**. Saved prices override
 the environment defaults. Credentials stay on the server. Disabling both
 payment methods pauses new sales while the access requirement stays in place.
 
+**Payment button text** changes the default *Get Access* label on the main
+and worker bots. Enter up to 40 characters on a single line, preview the
+button, then save. Restore default resets the label. New messages use the
+saved label. Existing Telegram messages keep their original buttons. The
+button uses italic Unicode letters for English because Telegram inline
+buttons do not support HTML. Commands and payment callbacks stay unchanged.
+This uses the existing `settings` table and requires no new migration.
+
+With both methods enabled, *Get Access* opens a choice between UPI QR and
+Binance Pay. A single enabled method opens directly. For UPI, *Generating QR…*
+is replaced by a plain black-and-white QR. The bot downloads the provider’s
+image over HTTPS, validates the UPI amount and currency, and checks that the
+new QR decodes to the original payment data. Price and instructions appear
+in the caption. Allow the provider's image hosts (including rzp.io and
+Razorpay subdomains) on restricted networks. If the QR cannot be verified or
+displayed, /premium retries the existing pending order.
+
 **Access duration** offers Lifetime, 1, 3 or 6 months, and 1 year. You can also
 type a positive whole number with a unit, such as `12 hours`, `10 days`,
 `2 weeks`, `5 months` or `2 years`. A month is a calendar month in UTC.

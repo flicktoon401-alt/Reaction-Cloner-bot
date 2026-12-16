@@ -21,6 +21,8 @@ FIELDS = {
     "term": ("Choose a preset or send a custom duration. Examples include <code>12 hours</code>, "
              "<code>15 days</code>, <code>2 weeks</code>, <code>3 months</code> and <code>1 year</code>. "
              "Months and years follow the calendar."),
+    "button": "Send the new payment button text on one line (up to 40 characters). "
+              "The default is <i>Get Access</i>. Commands and payment actions stay the same.",
     "notice": "Send the Premium introduction in plain text (up to 1,500 characters).",
     "thanks": "Send the thank-you message in plain text (up to 500 characters).",
 }
@@ -35,6 +37,7 @@ def panel(config, changes):
     options = premium.plans(config)
     text = ["💎 <b>Premium settings</b>", "",
             f"Access duration · <b>{premium.term_label(config['term'])}</b>"]
+    text.append(f"Payment button · {html.escape(access.button_text(config))}")
     toggles = []
     for name, (key, currency, _, _) in premium.PROVIDERS.items():
         enabled = config[key + "_enabled"] == "on"
@@ -48,6 +51,7 @@ def panel(config, changes):
         [button("✏️ INR price", "inr"), button("✏️ USDT price", "usdt")],
         [button("📅 Access duration", "term")],
         toggles,
+        [button("✏️ Payment button text", "button")],
         [button("✏️ Premium notice", "notice"), button("✏️ Thank-you", "thanks")],
         [button("👁 Preview messages", "preview")],
     ]
@@ -63,7 +67,7 @@ def field_keyboard(field):
     if field == "term":
         choices = [button(premium.term_label(key), "choose:" + key) for key in PRESETS]
         rows.extend([choices[:2], choices[2:]])
-    if field in ("notice", "thanks"):
+    if field in ("notice", "thanks", "button"):
         rows.append([button("Restore default", "reset:" + field)])
     rows.append([button("🔙 Back", "back")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -75,7 +79,9 @@ def validate(field, value):
     if field == "term":
         return premium.parse_term(value)
     value = value.strip()
-    limit = {"notice": 1500, "thanks": 500}[field]
+    if field == "button" and len(value.splitlines()) > 1:
+        raise ValueError("Please send the button text on a single line.")
+    limit = {"notice": 1500, "thanks": 500, "button": 40}[field]
     if not value or len(value) > limit:
         raise ValueError(f"Send between 1 and {limit} characters.")
     return value
@@ -107,15 +113,17 @@ async def handle(callback, state):
         await state.update_data(field=action)
         await callback.answer()
         return await callback.message.edit_text(FIELDS[action], reply_markup=field_keyboard(action))
+    if action == "sample":
+        return await callback.answer("Preview only. No payment will be created.")
     if action == "preview":
         config = {**await premium.settings(), **changes}
         text = (access.notice(config) + "\n\n<b>After payment</b>\n" +
-                html.escape(config["thanks"] or access.DEFAULT_THANKS) +
+                "<i>" + html.escape(config["thanks"] or access.DEFAULT_THANKS) + "</i>" +
                 "\n\nThe bot adds the access status and expiry automatically.")
         await state.set_state(Editor.draft)
         await callback.answer()
         return await callback.message.edit_text(text, reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[button("🔙 Back", "back")]]))
+            inline_keyboard=[[button(access.button_text(config), "sample")], [button("🔙 Back", "back")]]))
     op, _, value = action.partition(":")
     if op == "choose" and value in PRESETS:
         changes["term"] = value
@@ -123,7 +131,7 @@ async def handle(callback, state):
         key = value + "_enabled"
         config = {**await premium.settings(), **changes}
         changes[key] = "off" if config[key] == "on" else "on"
-    elif op == "reset" and value in ("notice", "thanks"):
+    elif op == "reset" and value in ("notice", "thanks", "button"):
         changes[value] = ""
     elif action == "save" and changes:
         await premium.save_settings(changes)

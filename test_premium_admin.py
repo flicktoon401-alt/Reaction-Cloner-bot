@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiogram import Bot
 from aiogram.methods import EditMessageText, SendMessage
-from aiogram.types import Update
+from aiogram.types import Update, Message
 
 import access
 import main
@@ -31,6 +31,9 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("main._cached_is_banned", return_value=False))
         self.enterContext(patch("main._cached_setting", return_value="off"))
         self.calls = self.enterContext(patch.object(Bot, "__call__", new_callable=AsyncMock))
+        self.enterContext(patch("upi_qr.render", return_value=b"png"))
+        self.calls.return_value = Message(message_id=99, date=1, chat={"id":13,"type":"private"},
+                                          text=access.GENERATING).as_(self.bot)
         await self.send("/admin")
 
     async def asyncTearDown(self):
@@ -59,11 +62,16 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         await self.send("2.50")
         await self.send("adm:premium:term")
         await self.send("1 month")
+        await self.send("adm:premium:button")
+        self.assertIn("single line", (await self.send("one\ntwo")).text)
+        await self.send("Unlock")
         await self.send("adm:premium:notice")
         await self.send("My <notice>")
         await self.send("adm:premium:thanks")
         await self.send("Thank you!")
         preview = await self.send("adm:premium:preview")
+        self.assertEqual(preview.reply_markup.inline_keyboard[0][0].text, "𝑈𝑛𝑙𝑜𝑐𝑘")
+        self.assertEqual(preview.reply_markup.inline_keyboard[0][0].callback_data, "adm:premium:sample")
         self.assertIn("My &lt;notice&gt;", preview.text)
         self.assertIn("Thank you!", preview.text)
         self.assertIn("1 month", preview.text)
@@ -77,8 +85,18 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(msg, SendMessage)
         self.assertIn("1 month", msg.text)
         self.assertIn("My &lt;notice&gt;", msg.text)
+        self.assertEqual(msg.reply_markup.inline_keyboard[0][0].text, "𝑈𝑛𝑙𝑜𝑐𝑘")
+        msg = await self.send("pay:methods", uid=13)
         self.assertEqual([row[0].callback_data for row in msg.reply_markup.inline_keyboard],
                          ["pay:Razorpay:99.00:1m", "pay:Binance Pay:2.50:1m"])
+
+    async def test_restore_button_label(self):
+        self.saved["button"] = "Go"
+        await self.send("adm:premium")
+        await self.send("adm:premium:button")
+        await self.send("adm:premium:reset:button")
+        await self.send("adm:premium:save")
+        self.assertEqual(access.button_text(self.saved), "𝐺𝑒𝑡 𝐴𝑐𝑐𝑒𝑠𝑠")
 
     async def test_discard_and_toggle(self):
         await self.send("adm:premium")
@@ -115,7 +133,7 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         with patch("premium.create", return_value=order) as create:
             msg = await self.send("pay:Razorpay:79.50:1m", uid=13)
             create.assert_awaited_once_with(13, 222, "Razorpay", "79.50", "INR", "1m")
-            self.assertIn("1 month", msg.caption)
+            self.assertIn("1 month", msg.media.caption)
 
 
 class TermTests(unittest.IsolatedAsyncioTestCase):
@@ -135,6 +153,20 @@ class TermTests(unittest.IsolatedAsyncioTestCase):
         for text in ("1.001", "-1", "1e3", "0", "NaN"):
             with self.assertRaises(ValueError):
                 premium_admin.validate("usdt", text)
+
+    async def test_button_uses_ui_settings_without_changing_the_plan_schema(self):
+        sb = MagicMock()
+        table = sb.table.return_value
+        table.upsert.return_value.execute = AsyncMock()
+        table.select.return_value.execute = AsyncMock(return_value=SimpleNamespace(data=[{"key": "term", "value": "1m"}]))
+        with patch("db.get_client", return_value=sb), patch("db.set_setting") as save, \
+             patch("db.get_setting", return_value="Unlock"):
+            await premium.save_settings({"term": "1m", "button": "Unlock"})
+            save.assert_awaited_once_with("premium_button_text", "Unlock")
+            table.upsert.assert_called_once_with([{"key": "term", "value": "1m"}], on_conflict="key")
+            config = await premium.settings()
+            self.assertEqual(config["button"], "Unlock")
+            self.assertEqual(config["term"], "1m")
 
     async def test_verified_order_retains_its_own_term(self):
         sb = MagicMock()

@@ -1,11 +1,12 @@
 import asyncio
 import unittest
+import unicodedata
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiogram import Bot
 from aiogram.types import Update
-from aiogram.methods import SendPhoto, SendMessage
+from aiogram.methods import EditMessageMedia, EditMessageText, SendMessage
 
 import access
 import premium
@@ -27,6 +28,8 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
         self.worker = Bot("456:test")
         self.dp = worker_manager._build_dispatcher()
         self.calls = self.enterContext(patch.object(Bot, "__call__", new_callable=AsyncMock))
+        self.calls.return_value = self.update(access.GENERATING).message.as_(self.bot)
+        self.render = self.enterContext(patch("upi_qr.render", return_value=b"png"))
         self.active = self.enterContext(patch("access.active", return_value=False))
         self.enterContext(patch("db.is_banned", return_value=False))
         self.enterContext(patch("main._cached_is_banned", return_value=False))
@@ -58,13 +61,19 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             msg = self.calls.await_args.args[0]
             self.assertIsInstance(msg, SendMessage)
             self.assertEqual(msg.text, access.notice(self.config))
-            self.assertEqual([row[0].callback_data for row in msg.reply_markup.inline_keyboard],
-                             ["pay:Razorpay:49.00:lifetime", "pay:Binance Pay:1.00:lifetime"])
+            self.assertIn("<i>", msg.text)
+            self.assertIn("/premium", msg.text)
+            self.assertIn("/paysupport", msg.text)
+            self.assertIn("49.00 INR or 1.00 USDT", msg.text)
+            [[button]] = msg.reply_markup.inline_keyboard
+            self.assertEqual(button.text, "𝐺𝑒𝑡 𝐴𝑐𝑐𝑒𝑠𝑠")
+            self.assertEqual(button.callback_data, "pay:methods")
         for text in ["/start", "/premium"]:
             await self.dp.feed_update(self.worker, self.update(text))
             link = self.calls.await_args.args[0]
             self.assertIsInstance(link, SendMessage)
             self.assertEqual(link.text, access.notice(self.config))
+            self.assertEqual(link.reply_markup.inline_keyboard[0][0].text, "𝐺𝑒𝑡 𝐴𝑐𝑐𝑒𝑠𝑠")
             self.assertEqual(link.reply_markup.inline_keyboard[0][0].url, "https://t.me/CentralBot?start=premium")
 
     async def test_qr_checkout(self):
@@ -72,9 +81,44 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             await main.dp.feed_update(self.bot, self.callback("pay:Razorpay:49.00"))
         create.assert_awaited_once_with(77, 123, "Razorpay", "49.00", "INR", "lifetime")
         output = self.calls.await_args.args[0]
-        self.assertIsInstance(output, SendPhoto)
-        self.assertEqual(output.photo, self.order["url"])
+        self.assertEqual(self.calls.await_args_list[-2].args[0].text, "<i>Generating QR…</i>")
+        self.assertIsInstance(output, EditMessageMedia)
+        self.assertEqual(output.media.media.data, b"png")
+        self.assertIn("49 INR", output.media.caption)
+        self.assertIn("<i>", output.media.caption)
+        self.render.assert_awaited_once_with(self.order)
         self.assertEqual(output.reply_markup.inline_keyboard[-1][0].callback_data, "pay:check")
+
+    async def test_direct_upi_and_method_picker(self):
+        with patch("premium.plans", return_value={"Razorpay": ("49.00", "INR")}):
+            await main.dp.feed_update(self.bot, self.update("/premium"))
+            [[button]] = self.calls.await_args.args[0].reply_markup.inline_keyboard
+            self.assertEqual(button.text, "𝐺𝑒𝑡 𝐴𝑐𝑐𝑒𝑠𝑠")
+            self.assertEqual(button.callback_data, "pay:Razorpay:49.00:lifetime")
+        with patch("premium.create") as create:
+            await main.dp.feed_update(self.bot, self.callback("pay:methods"))
+            rows = self.calls.await_args.args[0].reply_markup.inline_keyboard
+            self.assertEqual([unicodedata.normalize("NFKC", row[0].text) for row in rows],
+                             ["UPI QR · 49.00 INR", "Binance Pay · 1.00 USDT"])
+            create.assert_not_awaited()
+
+    async def test_failed_qr_replaces_progress_and_retry_reuses_order(self):
+        self.render.side_effect = ValueError("bad image")
+        with patch("premium.current", return_value=self.order), patch("premium.create") as create, \
+             self.assertLogs("access", level="WARNING"):
+            await main.dp.feed_update(self.bot, self.update("/premium"))
+            output = self.calls.await_args.args[0]
+            self.assertIsInstance(output, EditMessageText)
+            self.assertIn("/premium", output.text)
+            self.assertIn("/paysupport", output.text)
+            create.assert_not_awaited()
+
+    async def test_failed_order_creation_clears_progress(self):
+        with patch("premium.create", side_effect=TimeoutError), self.assertLogs("access", level="WARNING"):
+            await main.dp.feed_update(self.bot, self.callback("pay:Razorpay:49.00:lifetime"))
+            self.assertEqual(self.calls.await_args_list[-2].args[0].text, access.GENERATING)
+            self.assertIsInstance(self.calls.await_args.args[0], EditMessageText)
+            self.render.assert_not_awaited()
 
     async def test_binance_checkout(self):
         order = dict(self.order, provider="Binance Pay", currency="USDT", amount=1, url="https://pay.binance.com/test")
@@ -83,6 +127,8 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
         create.assert_awaited_once_with(77, 123, "Binance Pay", "1.00", "USDT", "lifetime")
         msg = self.calls.await_args.args[0]
         self.assertEqual(msg.reply_markup.inline_keyboard[0][0].url, order["url"])
+        self.assertEqual(msg.reply_markup.inline_keyboard[0][0].text, "𝐺𝑒𝑡 𝐴𝑐𝑐𝑒𝑠𝑠")
+        self.render.assert_not_awaited()
 
     async def test_no_new_checkout_for_pending_paid_or_invalid_request(self):
         with patch("premium.current", return_value=self.order) as current, patch("premium.create") as create:
@@ -91,7 +137,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             await self.dp.feed_update(self.worker, self.callback("pay:Razorpay:49.00"))
             current.assert_not_awaited()
             await main.dp.feed_update(self.bot, self.callback("pay:Razorpay:49.00"))
-            self.assertIsInstance(self.calls.await_args.args[0], SendPhoto)
+            self.assertIsInstance(self.calls.await_args.args[0], EditMessageMedia)
             await main.dp.feed_update(self.bot, self.callback("pay:Binance Pay:1.00"))
             self.assertIn("pending", self.calls.await_args.args[0].text)
             current.return_value = dict(self.order, status="paid")

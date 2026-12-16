@@ -7,10 +7,11 @@ from datetime import datetime, timezone
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InputMediaPhoto
 
 import db
 import premium
+import upi_qr
 from config import DEFAULT_SUPPORT_USERNAME
 from ui import IKB
 
@@ -25,30 +26,43 @@ DEFAULT_NOTICE = (
 )
 DEFAULT_THANKS = "💛 Thank you for supporting Reaction Bot Pro!"
 _owner_cache = {}
+DEFAULT_BUTTON = "Get Access"
+GENERATING = "<i>Generating QR…</i>"
+# Inline keyboard labels have no parse mode. Only style the visible letters.
+_ITALIC = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    "𝐴𝐵𝐶𝐷𝐸𝐹𝐺𝐻𝐼𝐽𝐾𝐿𝑀𝑁𝑂𝑃𝑄𝑅𝑆𝑇𝑈𝑉𝑊𝑋𝑌𝑍𝑎𝑏𝑐𝑑𝑒𝑓𝑔ℎ𝑖𝑗𝑘𝑙𝑚𝑛𝑜𝑝𝑞𝑟𝑠𝑡𝑢𝑣𝑤𝑥𝑦𝑧",
+)
+
+
+def button_text(config):
+    return (config.get("button") or DEFAULT_BUTTON).translate(_ITALIC)
 
 
 def notice(config):
     body = html.escape(config["notice"] or DEFAULT_NOTICE)
     duration = premium.term_label(config["term"])
+    prices = " or ".join(f"{amount} {currency}" for amount, currency in premium.plans(config).values())
+    offer = f"{duration} · {prices}" if prices else duration
     return (
-        f"💎 <b>Premium access required</b>\n\n{body}\n\n"
-        f"<b>Access duration · {duration}</b>\n"
-        "One payment covers your Telegram account across the main bot and all worker bots. "
-        "Automatic reactions are paused until the worker owner activates Premium.\n\n"
-        "For payment assistance, use /paysupport."
+        f"💎 <b><i>Premium access required</i></b>\n\n<i>{body}</i>\n\n"
+        f"<b><i>{offer}</i></b>\n"
+        "<i>One payment covers your Telegram account across the main bot and all worker bots. "
+        "Automatic reactions are paused until the worker owner activates Premium.</i>\n\n"
+        "<i>Check your status with /premium or get help with /paysupport.</i>"
     )
 
 
 def active_text(order):
     if order.get("expires_at"):
         end = datetime.fromisoformat(order["expires_at"].replace("Z", "+00:00")).astimezone(timezone.utc)
-        return f"💎 Premium is active until <b>{end:%d %b %Y, %H:%M UTC}</b>. Send /start to continue."
-    return "💎 Lifetime Premium is active. Send /start to continue."
+        return f"💎 <i>Premium is active until <b>{end:%d %b %Y, %H:%M UTC}</b>. Send /start to continue.</i>"
+    return "💎 <i>Lifetime Premium is active. Send /start to continue.</i>"
 
 
 def receipt(config, order):
     thanks = html.escape(config["thanks"] or DEFAULT_THANKS)
-    return f"<b>{thanks}</b>\n\nYour payment is confirmed.\n{active_text(order)}"
+    return f"<b><i>{thanks}</i></b>\n\n<i>Your payment is confirmed.</i>\n{active_text(order)}"
 
 
 async def initialize(username):
@@ -84,19 +98,25 @@ async def owner_active(row):
     return allowed
 
 
-def keyboard(config, direct=False):
-    plans = premium.plans(config)
-    if not plans:
-        return None
-    if not direct:
-        return InlineKeyboardMarkup(inline_keyboard=[[
-            IKB(text="💳 Activate Premium", url=f"https://t.me/{issuer_name}?start=premium")
-        ]])
+def payment_options(config):
     rows = []
-    for name, (amount, currency) in plans.items():
-        label = "Razorpay UPI QR" if name == "Razorpay" else name
-        rows.append([IKB(text=f"{label} · {amount} {currency}", callback_data=f"pay:{name}:{amount}:{config['term']}")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    for name, (amount, currency) in premium.plans(config).items():
+        label = "UPI QR" if name == "Razorpay" else name
+        rows.append([IKB(text=f"{label} · {amount} {currency}".translate(_ITALIC),
+                         callback_data=f"pay:{name}:{amount}:{config['term']}")])
+    return rows
+
+
+def keyboard(config, direct=False):
+    options = payment_options(config)
+    if not options:
+        return None
+    if direct:
+        action = options[0][0].callback_data if len(options) == 1 else "pay:methods"
+        button = IKB(text=button_text(config), callback_data=action, style="success")
+    else:
+        button = IKB(text=button_text(config), url=f"https://t.me/{issuer_name}?start=premium", style="success")
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
 
 
 async def prompt(message, *, main=False):
@@ -104,13 +124,13 @@ async def prompt(message, *, main=False):
     markup = keyboard(config, direct=main and message.chat.type == "private")
     text = notice(config)
     if not markup:
-        text += "\n\nPayments are currently unavailable. Please try again later."
+        text += "\n\n<i>Payments are currently unavailable. Please try again later.</i>"
     await message.answer(text, reply_markup=markup)
 
 
 async def support(message):
     contact = await db.get_setting("support_username", DEFAULT_SUPPORT_USERNAME)
-    await message.answer("For payment assistance, contact " + html.escape(contact))
+    await message.answer(f"<i>For payment assistance, contact {html.escape(contact)}</i>")
 
 
 async def status(message, main_dispatcher):
@@ -120,29 +140,36 @@ async def status(message, main_dispatcher):
     if order and order["status"] == "paid":
         return await message.answer(active_text(order))
     if order and main_dispatcher and message.chat.type == "private":
-        return await send_order(message, order)
+        return await send_order(message, order, await premium.settings())
     await prompt(message, main=main_dispatcher)
 
 
-async def send_order(message, order):
+async def send_order(message, order, config, progress=None):
     razor = order["provider"] == "Razorpay"
-    button = "Open Razorpay UPI QR" if razor else "Pay with Binance Pay"
-    markup = InlineKeyboardMarkup(inline_keyboard=[
-        [IKB(text=button, url=order["url"])],
-        [IKB(text="Check payment", callback_data="pay:check")],
-    ])
+    rows = [[IKB(text="Check payment".translate(_ITALIC), callback_data="pay:check")]]
+    if not razor:
+        rows.insert(0, [IKB(text=button_text(config), url=order["url"], style="success")])
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
     instruction = "Scan this QR with your UPI app." if razor else "Open Binance Pay to complete your payment."
     duration = premium.term_label(order.get("access_term", "lifetime"))
-    text = (f"<b>Premium · {duration} · {order['amount']} {order['currency']}</b>\n\n{instruction}\n"
+    text = (f"<b><i>Premium · {duration} · {order['amount']} {order['currency']}</i></b>\n\n<i>{instruction}\n"
             "This order is valid for 30 minutes from creation. We verify payments automatically. "
-            "If you’ve already paid, please wait for confirmation and avoid paying twice.")
-    if razor:
-        try:
-            return await message.answer_photo(order["url"], caption=text, reply_markup=markup)
-        except TelegramBadRequest:
-            # Telegram may reject an image redirect. Keep the QR accessible by URL.
-            text = text.replace(instruction, "Open the QR below and scan it with your UPI app.")
-    await message.answer(text, reply_markup=markup)
+            "If you’ve already paid, please wait for confirmation and avoid paying twice.</i>")
+    if not razor:
+        return await message.answer(text, reply_markup=markup)
+
+    if progress is None:
+        progress = await message.answer(GENERATING)
+    try:
+        image = await upi_qr.render(order)
+        media = InputMediaPhoto(media=BufferedInputFile(image, filename="upi.png"),
+                                caption=text, parse_mode="HTML")
+        await progress.edit_media(media=media, reply_markup=markup)
+    except Exception as exc:
+        log.warning("UPI QR display failed for %s (%s)", order["reference"], type(exc).__name__)
+        await progress.edit_text(
+            "<i>We couldn’t display your QR. Use /premium to retry the same order or /paysupport for help. "
+            "If you’ve already paid, check your payment below.</i>", reply_markup=markup)
 
 
 async def reconcile(order, bot):
@@ -162,15 +189,18 @@ async def payment_callback(callback, bot):
     if await db.is_banned(uid):
         return await callback.answer("Access suspended.", show_alert=True)
     checking = callback.data == "pay:check"
+    choosing = callback.data == "pay:methods"
     if not checking:
+        config = await premium.settings()
+    if not checking and not choosing:
         provider, _, quote = callback.data[4:].partition(":")
         shown, _, term = quote.partition(":")
-        config = await premium.settings()
         plan = premium.plans(config).get(provider)
         # Buttons sent before terms were added always advertised lifetime access.
         if not plan or shown != plan[0] or (term or "lifetime") != config["term"]:
             return await callback.answer("Open /premium to see current payment options.", show_alert=True)
     await callback.answer()
+    progress = None
     try:
         order = await premium.current(uid)
         if uid in ADMINS:
@@ -179,27 +209,40 @@ async def payment_callback(callback, bot):
             return await message.answer(active_text(order))
         if checking:
             if not order:
-                return await message.answer("No pending order. Open /premium to get started.")
+                return await message.answer("<i>No pending order. Open /premium to get started.</i>")
             result = await reconcile(order, bot)
             if result == "pending":
-                return await message.answer("Payment is pending. We’ll continue checking automatically.")
+                return await message.answer("<i>Payment is pending. We’ll continue checking automatically.</i>")
             if result == "closed":
-                return await message.answer("This order has expired. Open /premium for a new order.")
+                return await message.answer("<i>This order has expired. Open /premium for a new order.</i>")
             if result == "unchanged":
-                return await message.answer("Your order has been updated. Check /premium for your status.")
+                return await message.answer("<i>Your order has been updated. Check /premium for your status.</i>")
             return
+        if choosing:
+            if order:
+                return await send_order(message, order, config)
+            options = payment_options(config)
+            if not options:
+                return await message.answer("<i>Payments are currently unavailable. Try /premium later.</i>")
+            duration = premium.term_label(config["term"])
+            return await message.answer(
+                f"<i>Choose a payment method for <b>{duration}</b> access.</i>",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=options))
         if not order:
+            if provider == "Razorpay":
+                progress = await message.answer(GENERATING)
             order = await premium.create(uid, bot.id, provider, *plan, config["term"])
         elif (order["provider"] != provider or order.get("access_term", "lifetime") != config["term"]
               or premium.price(str(order["amount"])) != plan[0]):
             return await message.answer(
-                "Your pending order keeps its original price and duration. Open /premium to view it "
-                "or wait for it to expire before choosing a new one.")
-        await send_order(message, order)
+                "<i>Your pending order keeps its original price and duration. Open /premium to view it "
+                "or wait for it to expire before choosing a new one.</i>")
+        await send_order(message, order, config, progress)
     except Exception as exc:
         log.warning("Premium checkout unavailable (%s)", type(exc).__name__)
-        await message.answer("We couldn’t confirm your order. If you’ve paid, please do not pay again. "
-                             "Check /premium or contact /paysupport.")
+        send = progress.edit_text if progress is not None else message.answer
+        await send("<i>We couldn’t confirm your order. If you’ve paid, please do not pay again. "
+                   "Check /premium or contact /paysupport.</i>")
 
 
 async def message_gate(handler, message, data):
