@@ -7,6 +7,7 @@ from aiogram.types import InlineKeyboardMarkup
 
 import access
 import premium
+import supporters
 from ui import IKB
 
 
@@ -54,6 +55,7 @@ def panel(config, changes):
         [button("✏️ Payment button text", "button")],
         [button("✏️ Premium notice", "notice"), button("✏️ Thank-you", "thanks")],
         [button("👁 Preview messages", "preview")],
+        [supporters.directory_button()],
     ]
     if changes:
         text.append("\n<b>Unsaved changes</b> · Select Save to publish this offer.")
@@ -156,6 +158,11 @@ async def receive(message, state):
     await show(message, state, {**data["changes"], field: value}, edit=False)
 
 
+async def show_supporters(callback):
+    await supporters.handle(callback, access.ADMINS)
+
+
 def register(dp):
+    dp.callback_query.register(show_supporters, F.data.startswith("adm:supporters"))
     dp.callback_query.register(handle, F.data.startswith("adm:premium"))
     dp.message.register(receive, Editor.entering, F.text, ~F.text.startswith("/"))

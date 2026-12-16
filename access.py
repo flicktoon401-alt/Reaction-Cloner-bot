@@ -11,6 +11,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InputMediaPho
 
 import db
 import premium
+import supporters
 import upi_qr
 from config import DEFAULT_SUPPORT_USERNAME
 from ui import IKB
@@ -172,13 +173,23 @@ async def send_order(message, order, config, progress=None):
             "If you’ve already paid, check your payment below.</i>", reply_markup=markup)
 
 
+async def _send_receipt(bot, order):
+    config = await premium.settings()
+    await bot.send_message(order["user_id"], receipt(config, order))
+
+
 async def reconcile(order, bot):
-    result = await premium.settle(order)
-    if result == "paid":
+    status = await premium.settle(order)
+    if status == "paid":
         _owner_cache.pop(order["user_id"], None)
-        config = await premium.settings()
-        await bot.send_message(order["user_id"], receipt(config, order))
-    return result
+        # Only the successful pending → paid transition sends notifications.
+        # A blocked chat must not prevent delivery to the other recipients.
+        results = await asyncio.gather(_send_receipt(bot, order), supporters.notify(bot, order, ADMINS),
+                                       return_exceptions=True)
+        for recipient, result in zip(("buyer", "admins"), results):
+            if isinstance(result, Exception):
+                log.warning("Premium notification failed for %s (%s)", recipient, type(result).__name__)
+    return status
 
 
 async def payment_callback(callback, bot):
@@ -231,6 +242,11 @@ async def payment_callback(callback, bot):
         if not order:
             if provider == "Razorpay":
                 progress = await message.answer(GENERATING)
+            # /premium can be used without /start. Save the payer’s Telegram profile too.
+            try:
+                await db.add_user(uid, username=callback.from_user.username, first_name=callback.from_user.first_name)
+            except Exception as exc:
+                log.warning("Payer profile update failed (%s)", type(exc).__name__)
             order = await premium.create(uid, bot.id, provider, *plan, config["term"])
         elif (order["provider"] != provider or order.get("access_term", "lifetime") != config["term"]
               or premium.price(str(order["amount"])) != plan[0]):

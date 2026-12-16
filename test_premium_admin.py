@@ -28,6 +28,7 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         self.save = self.enterContext(patch("premium.save_settings", side_effect=self.saved.update))
         self.enterContext(patch("premium.current", return_value=None))
         self.enterContext(patch("db.is_banned", return_value=False))
+        self.add_user = self.enterContext(patch("db.add_user", return_value=False))
         self.enterContext(patch("main._cached_is_banned", return_value=False))
         self.enterContext(patch("main._cached_setting", return_value="off"))
         self.calls = self.enterContext(patch.object(Bot, "__call__", new_callable=AsyncMock))
@@ -98,6 +99,22 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         await self.send("adm:premium:save")
         self.assertEqual(access.button_text(self.saved), "𝐺𝑒𝑡 𝐴𝑐𝑐𝑒𝑠𝑠")
 
+    async def test_supporter_directory_is_private_and_alert_toggle_is_per_admin(self):
+        admin = self.calls.await_args.args[0]
+        self.assertIn("adm:supporters", [b.callback_data for row in admin.reply_markup.inline_keyboard for b in row])
+        with patch("supporters.page", return_value=("Directory", None)) as page, patch("db.set_setting") as save:
+            with patch("access.active", return_value=True):
+                denied = await self.send("adm:supporters:all:0:off", uid=13)
+            self.assertTrue(denied.show_alert)
+            save.assert_not_awaited()
+            page.assert_not_awaited()
+            msg = await self.send("adm:supporters")
+            self.assertTrue(msg.protect_content)
+            page.assert_awaited_once_with(12, "all", 0)
+            await self.send("adm:supporters:active:0:off")
+            save.assert_awaited_once_with("premium_payment_alerts_12", "off")
+            page.assert_awaited_with(12, "active", 0)
+
     async def test_discard_and_toggle(self):
         await self.send("adm:premium")
         await self.send("adm:premium:term")
@@ -132,6 +149,7 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
                      currency="INR", url="https://example.com/qr")
         with patch("premium.create", return_value=order) as create:
             msg = await self.send("pay:Razorpay:79.50:1m", uid=13)
+            self.add_user.assert_awaited_once_with(13, username=None, first_name="Tester")
             create.assert_awaited_once_with(13, 222, "Razorpay", "79.50", "INR", "1m")
             self.assertIn("1 month", msg.media.caption)
 

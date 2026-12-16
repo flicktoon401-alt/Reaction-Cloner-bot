@@ -76,6 +76,7 @@ from aiogram.utils.token import TokenValidationError
 import db
 import access
 import premium_admin
+import supporters
 import worker_manager
 from ui import IKB, KB, auto_style
 from config import (
@@ -1201,6 +1202,7 @@ def _admin_home_kb() -> InlineKeyboardMarkup:
                 IKB(text="✅ Unban User", callback_data="adm:unban"),
             ],
             [IKB(text="💎 Premium Settings", callback_data="adm:premium", style="primary")],
+            [supporters.directory_button()],
             [IKB(text="💰 Refer & Earn", callback_data="adm:refer", style="success")],
             [IKB(text="📥 Export Users", callback_data="adm:exportusers")],
             [IKB(text="🌐 Main Bot Force Join", callback_data="adm:mainfj")],

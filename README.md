@@ -437,6 +437,24 @@ purchases or voluntary contributions.
    provider is configured, new purchases and announcements are disabled.
    Unpaid users remain locked out.
 
+### Premium supporters and payment alerts
+
+Open **/admin → 💛 Premium Supporters** in a private chat with a manager bot.
+The list also opens from **Premium Settings** or a payment alert. It shows
+each buyer once with their saved Telegram name, username when available,
+user ID, latest verified purchase, plan, access status and payment count.
+Use **Show active only** to hide expired or closed access. Older accounts
+without a saved name can still be identified by their Telegram ID.
+
+Payment alerts default to on for each configured admin. Use **My payment
+alerts** in the list to switch your own alerts on or off. Send /start privately
+to each configured manager bot so it can deliver messages. The bot that
+verifies a payment sends one alert for the activation or renewal. Pending,
+failed and repeated verification attempts do not trigger alerts. Older
+purchases appear in the directory without sending retroactive alerts.
+A failed Telegram delivery does not reverse access or remove the buyer from
+the directory. This feature uses the existing Premium tables and settings.
+
 ### Edit Premium in Telegram
 
 **Upgrading an existing Premium installation?** Run the **Premium plan editor**

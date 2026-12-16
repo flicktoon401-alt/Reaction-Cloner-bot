@@ -17,6 +17,7 @@ import worker_manager
 class PremiumTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.enterContext(patch.object(access, "issuer_name", "CentralBot"))
+        self.enterContext(patch.object(access, "ADMINS", set()))
         self.config = premium.defaults()
         self.enterContext(patch("premium.settings", return_value=self.config))
         self.enterContext(patch("premium.current", return_value=None))
