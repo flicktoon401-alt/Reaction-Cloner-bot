@@ -3526,7 +3526,7 @@ async def main():
         _spawn(scheduled_broadcast_worker(bots[0]))
         _spawn(worker_manager.keepalive_loop())
         _spawn(access.monitor(*reversed(bots)))
-        _spawn(access.notify_existing(*reversed(bots)))
+        _spawn(access.notice_loop(*reversed(bots), worker_lookup=worker_manager.bot_by_id))
         await dp.start_polling(*bots, close_bot_session=False)
 
 

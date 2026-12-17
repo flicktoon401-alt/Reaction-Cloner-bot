@@ -206,6 +206,15 @@ async def set_setting(key: str, value: str):
     ).execute()
 
 
+async def get_or_create_setting(key: str, value: str) -> str:
+    """Keep the first value even if two processes start together."""
+    sb = await get_client()
+    await sb.table("settings").upsert(
+        {"key": key, "value": value}, on_conflict="key", ignore_duplicates=True
+    ).execute()
+    return await get_setting(key)
+
+
 # ---------- Users (main-bot users, used for broadcast + ban) ----------
 
 async def add_user(
@@ -234,8 +243,11 @@ async def add_user(
     }
     if referred_by:
         row["referred_by"] = referred_by  # sirf BRAND-NEW user par set hota hai
-    await sb.table("users").insert(row).execute()
-    return True
+    # A simultaneous first contact on another bot must not reset joined_at.
+    created = await sb.table("users").upsert(
+        row, on_conflict="user_id", ignore_duplicates=True
+    ).execute()
+    return bool(created.data)
 
 
 async def is_banned(user_id: int) -> bool:
@@ -257,13 +269,17 @@ async def set_ban(user_id: int, banned: bool) -> bool:
     return bool(res.data)
 
 
-async def get_all_user_ids(exclude_banned: bool = True) -> list[int]:
+async def get_all_user_ids(exclude_banned: bool = True, *, joined_after=None, joined_through=None) -> list[int]:
     sb = await get_client()
 
     def build():
         q = sb.table("users").select("user_id")
         if exclude_banned:
             q = q.eq("is_banned", False)
+        if joined_after is not None:
+            q = q.gt("joined_at", joined_after.isoformat())
+        if joined_through is not None:
+            q = q.lte("joined_at", joined_through.isoformat())
         return q.order("user_id")
 
     rows = await _fetch_all(build)

@@ -3,7 +3,7 @@ import asyncio
 import html
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 from aiogram.filters import Command
@@ -27,6 +27,9 @@ DEFAULT_NOTICE = (
 )
 DEFAULT_THANKS = "💛 Thank you for supporting Reaction Bot Pro!"
 _owner_cache = {}
+NEW_USER_ACCESS = timedelta(days=3)
+_new_users_from = None
+START_HINT = "<i>Send /start to open the bot.</i>"
 DEFAULT_BUTTON = "Get Access"
 GENERATING = "<i>Generating QR…</i>"
 # Inline keyboard labels have no parse mode. Only style the visible letters.
@@ -68,22 +71,52 @@ def receipt(config, order):
 
 async def initialize(username):
     """Check the schema before starting workers or announcing Premium."""
-    global issuer_name
+    global issuer_name, _new_users_from
     issuer_name = username
     sb = await db.get_client()
     await premium.check_schema(sb)
     await sb.table("premium_notices").select("user_id").limit(1).execute()
+    # Existing accounts keep their original checkout, even if they joined yesterday.
+    rollout = await db.get_or_create_setting("new_user_access_from", datetime.now(timezone.utc).isoformat())
+    _new_users_from = datetime.fromisoformat(rollout)
 
 
-async def active(uid, *, owner=False):
+async def new_user_until(uid, *, user=None, worker_id=None):
+    """Only an actual user interaction can register an account, never a worker post."""
+    if uid in ADMINS or _new_users_from is None:
+        return None
+    profile = await db.get_user(uid)
+    if not profile and user and not user.is_bot:
+        # A worker, a command or a button can be the first contact before manager /start.
+        created = await db.add_user(uid, username=user.username, first_name=user.first_name)
+        if created and worker_id:
+            # Telegram may only allow the worker they started to message them.
+            await db.set_setting(f"first_worker_{uid}", str(worker_id))
+        profile = await db.get_user(uid)
+    if not profile or profile.get("is_banned") or not isinstance(profile.get("joined_at"), str):
+        return None
+    try:
+        joined = datetime.fromisoformat(profile["joined_at"].replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    now = datetime.now(timezone.utc)
+    if joined.tzinfo and _new_users_from <= joined <= now and now - joined < NEW_USER_ACCESS:
+        return joined + NEW_USER_ACCESS
+    return None
+
+
+async def active(uid, *, owner=False, user=None, worker_id=None):
     if uid in ADMINS:
         return True
     order = await premium.current(uid)
-    allowed = bool(order and order["status"] == "paid")
+    paid = bool(order and order["status"] == "paid")
+    end = None if paid else await new_user_until(uid, user=user, worker_id=worker_id)
+    allowed = paid or end is not None
     if owner:
         ttl = 30
-        if allowed and order.get("expires_at"):
+        if paid and order.get("expires_at"):
             end = datetime.fromisoformat(order["expires_at"].replace("Z", "+00:00"))
+        if end:
             ttl = min(ttl, (end - datetime.now(timezone.utc)).total_seconds())
         _owner_cache[uid] = (time.monotonic() + ttl, allowed)
     return allowed
@@ -129,7 +162,10 @@ async def prompt(message, *, main=False):
     await message.answer(text, reply_markup=markup)
 
 
-async def support(message):
+async def support(message, main_dispatcher):
+    if await new_user_until(message.from_user.id, user=message.from_user,
+                            worker_id=None if main_dispatcher else message.bot.id):
+        return await message.answer(START_HINT)
     contact = await db.get_setting("support_username", DEFAULT_SUPPORT_USERNAME)
     await message.answer(f"<i>For payment assistance, contact {html.escape(contact)}</i>")
 
@@ -137,6 +173,9 @@ async def support(message):
 async def status(message, main_dispatcher):
     if message.from_user.id in ADMINS:
         return await message.answer("Admin access is active. Send /admin to manage Premium.")
+    if await new_user_until(message.from_user.id, user=message.from_user,
+                            worker_id=None if main_dispatcher else message.bot.id):
+        return await message.answer(START_HINT)
     order = await premium.current(message.from_user.id)
     if order and order["status"] == "paid":
         return await message.answer(active_text(order))
@@ -196,9 +235,11 @@ async def payment_callback(callback, bot):
     uid = callback.from_user.id
     message = callback.message
     if message.chat.type != "private" or message.chat.id != uid:
-        return await callback.answer("Open /premium in a private chat.", show_alert=True)
+        return await callback.answer("Send /start in a private chat.", show_alert=True)
     if await db.is_banned(uid):
         return await callback.answer("Access suspended.", show_alert=True)
+    if await new_user_until(uid, user=callback.from_user):
+        return await callback.answer()
     checking = callback.data == "pay:check"
     choosing = callback.data == "pay:methods"
     if not checking:
@@ -267,18 +308,19 @@ async def message_gate(handler, message, data):
         return await handler(message, data)
     if not message.from_user:
         return
-    if not await active(message.from_user.id):
+    if not await active(message.from_user.id, user=message.from_user):
         return await prompt(message, main=True)
     return await handler(message, data)
 
 
 async def callback_gate(handler, callback, data):
     if not callback.message:
-        return await callback.answer("Open /premium in a private chat.", show_alert=True)
+        return await callback.answer("Send /start in a private chat.", show_alert=True)
     main = data.get("main_dispatcher", False)
     if main and (callback.data or "").startswith("pay:"):
         return await payment_callback(callback, data["bot"])
-    if not await active(callback.from_user.id):
+    if not await active(callback.from_user.id, user=callback.from_user,
+                        worker_id=None if main else data["bot"].id):
         await callback.answer()
         return await prompt(callback.message, main=main)
     return await handler(callback, data)
@@ -313,35 +355,68 @@ async def monitor(*clients):
         await asyncio.sleep(30)
 
 
-async def notify_existing(*bots):
-    """One notice per reachable unpaid account across restarts and main bots."""
+async def notice_loop(*bots, worker_lookup=None):
+    """Catch up on startup, then only scan registrations crossing the 72-hour mark."""
+    after = None
+    while True:
+        through = datetime.now(timezone.utc) - NEW_USER_ACCESS
+        try:
+            due = None
+            if after is not None:
+                due = (await db.get_all_user_ids(joined_after=after, joined_through=through)
+                       if through > after else [])
+            if due is None or due:
+                if not await notify_existing(*bots, user_ids=due, worker_lookup=worker_lookup):
+                    # Keep the same time range while the admin has paused checkout.
+                    await asyncio.sleep(300)
+                    continue
+            # Accounts already present at rollout were handled by the startup scan.
+            after = max(through, _new_users_from) if _new_users_from else through
+        except Exception:
+            log.exception("Premium notices unavailable")
+        await asyncio.sleep(60)
+
+
+async def _try_notice(bot, uid, text, markup):
+    await asyncio.sleep(0.08)
+    try:
+        try:
+            await bot.send_message(uid, text, reply_markup=markup)
+        except TelegramRetryAfter as exc:
+            await asyncio.sleep(exc.retry_after + 1)
+            await bot.send_message(uid, text, reply_markup=markup)
+    except (TelegramForbiddenError, TelegramBadRequest):
+        return False
+    return True
+
+
+async def notify_existing(*bots, user_ids=None, worker_lookup=None):
+    """Send once per reachable account. Return False when checkout is paused."""
     config = await premium.settings()
     text = notice(config)
     markup = keyboard(config, direct=True)
     if not markup:
         log.warning("No payment providers configured. Skipping Premium notices.")
-        return
-    try:
-        sb = await db.get_client()
-        for uid in await db.get_all_user_ids():
-            if uid in ADMINS:
+        return False
+    sb = await db.get_client()
+    if user_ids is None:
+        user_ids = await db.get_all_user_ids()
+    for uid in user_ids:
+        if uid in ADMINS:
+            continue
+        try:
+            sent = await sb.table("premium_notices").select("user_id").eq("user_id", uid).execute()
+            if sent.data or await active(uid):
                 continue
-            try:
-                sent = await sb.table("premium_notices").select("user_id").eq("user_id", uid).execute()
-                if sent.data or await active(uid):
-                    continue
-                for bot in bots:
-                    try:
-                        await asyncio.sleep(0.08)
-                        await bot.send_message(uid, text, reply_markup=markup)
-                    except TelegramRetryAfter as exc:
-                        await asyncio.sleep(exc.retry_after + 1)
-                        await bot.send_message(uid, text, reply_markup=markup)
-                    except (TelegramForbiddenError, TelegramBadRequest):
-                        continue
-                    await sb.table("premium_notices").upsert({"user_id": uid}).execute()
+            for bot in bots:
+                if await _try_notice(bot, uid, text, markup):
                     break
-            except Exception:
-                log.exception("Premium notice failed for %s", uid)
-    except Exception:
-        log.exception("Premium notices unavailable")
+            else:
+                worker_id = await db.get_setting(f"first_worker_{uid}") if worker_lookup else None
+                worker = worker_lookup(int(worker_id)) if worker_id else None
+                if not worker or not await _try_notice(worker, uid, text, keyboard(config)):
+                    continue
+            await sb.table("premium_notices").upsert({"user_id": uid}).execute()
+        except Exception:
+            log.exception("Premium notice failed for %s", uid)
+    return True

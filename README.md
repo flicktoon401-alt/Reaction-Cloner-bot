@@ -398,9 +398,15 @@ Both bots accept `/start` and run the existing reaction manager features. The ne
 
 One verified payment unlocks the selected term for the payer’s Telegram user ID
 across the configured main bots and all workers. Admin accounts are exempt. Channel and
-group reactions require an active worker owner. Unpaid visitors see the
-Premium notice on /start. Workers direct checkout to the second manager when configured, otherwise to the main bot.
-Use /premium to check access and /paysupport for payment help.
+group reactions require an active worker owner. When payment is required,
+/start shows the Premium notice. Workers direct checkout to the second
+manager when configured, otherwise to the main bot. Use /premium to check
+access and /paysupport for payment help once checkout is available.
+
+On the first run after upgrading, the bot saves `new_user_access_from` in
+`settings` to preserve the access rules for existing accounts. Keep this
+value and the original `users.joined_at` timestamps across deployments.
+Existing Premium installations need no new tables or environment variables.
 
 **Review before deployment.** Telegram [requires Stars for digital goods and
 services sold inside bots](https://core.telegram.org/bots/payments-stars).
@@ -431,11 +437,12 @@ purchases or voluntary contributions.
 4. Run `python -B -m unittest` for offline tests. Use separate development bots,
    merchant test credentials where available, and an isolated Supabase project
    for integration testing. A verified test payment also grants access.
-5. Run one instance of `python main.py`. **When a payment method is configured,
-   startup sends a Premium notice to existing unpaid, non-banned users.**
-   Successfully delivered notices are recorded in `premium_notices`. If no
-   provider is configured, new purchases and announcements are disabled.
-   Unpaid users remain locked out.
+5. Run one instance of `python main.py`. With a payment method configured,
+   startup checks for missed notices. The bot then checks once a minute for
+   newly due notices. It skips banned accounts, admins and anyone with active
+   access. If neither manager can reach a user who started on a worker,
+   that worker can send the checkout link. Successful deliveries are recorded
+   in `premium_notices`. Without a provider, purchases and notices are disabled.
 
 ### Premium supporters and payment alerts
 

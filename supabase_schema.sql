@@ -191,6 +191,7 @@ create index if not exists idx_worker_bots_owner_id on worker_bots (owner_id);
 create index if not exists idx_worker_bots_is_active on worker_bots (is_active);
 create index if not exists idx_force_join_token on force_join_channels (token);
 create index if not exists idx_users_is_banned on users (is_banned);
+create index if not exists idx_users_joined_at on users (joined_at) where is_banned = false;
 create index if not exists idx_scheduled_broadcasts_status on scheduled_broadcasts (status);
 create index if not exists idx_scheduled_broadcasts_time on scheduled_broadcasts (scheduled_at);
 

@@ -19,7 +19,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         self.broadcast = self.enterContext(patch("main.scheduled_broadcast_worker"))
         self.initialize = self.enterContext(patch("main.access.initialize"))
         self.monitor = self.enterContext(patch("main.access.monitor"))
-        self.notify = self.enterContext(patch("main.access.notify_existing"))
+        self.notify = self.enterContext(patch("main.access.notice_loop"))
         self.poll = self.enterContext(patch.object(main.dp, "start_polling"))
         self.me = self.enterContext(patch.object(main.Bot, "get_me"))
         self.webhook = self.enterContext(patch.object(main.Bot, "delete_webhook"))
@@ -37,7 +37,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.id, 123)
         self.broadcast.assert_awaited_once_with(bot)
         self.monitor.assert_awaited_once_with(bot)
-        self.notify.assert_awaited_once_with(bot)
+        self.notify.assert_awaited_once_with(bot, worker_lookup=main.worker_manager.bot_by_id)
 
     async def test_two_distinct_managers(self):
         self.me.side_effect = [self.primary, self.secondary]
@@ -51,7 +51,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((old.id, new.id), (123, 456))
         self.broadcast.assert_awaited_once_with(old)
         self.monitor.assert_awaited_once_with(new, old)
-        self.notify.assert_awaited_once_with(new, old)
+        self.notify.assert_awaited_once_with(new, old, worker_lookup=main.worker_manager.bot_by_id)
 
     async def test_reject_bad_configuration_before_workers_start(self):
         for key, value in [("MAIN_BOT_TOKEN", ""), ("NEW_BOT_TOKEN", "123:test"),

@@ -113,6 +113,14 @@ def live_count() -> int:
     return sum(1 for t in list(running_workers) if is_live(t))
 
 
+def bot_by_id(bot_id: int) -> Bot | None:
+    for info in running_workers.values():
+        bot = info.get("bot")
+        if bot and bot.id == bot_id:
+            return bot
+    return None
+
+
 def _hmac(label: str, token: str) -> str:
     return hmac.new(_SECRET_KEY, f"{label}:{token}".encode(), hashlib.sha256).hexdigest()
 
@@ -411,7 +419,8 @@ def _build_dispatcher() -> Dispatcher:
 
     @dp.message(Command("start"))
     async def on_start(message: Message, bot: Bot):
-        if not message.from_user or not await access.active(message.from_user.id):
+        if not message.from_user or not await access.active(
+                message.from_user.id, user=message.from_user, worker_id=bot.id):
             return await access.prompt(message)
         token = bot.token
         row = await _get_row_safe(token, cached=False)
@@ -446,6 +455,9 @@ def _build_dispatcher() -> Dispatcher:
         for member in message.new_chat_members:
             if member.id == bot.id:
                 if not await access.owner_active(await _get_row_safe(bot.token)):
+                    if message.from_user and await access.new_user_until(
+                            message.from_user.id, user=message.from_user, worker_id=bot.id):
+                        return await message.answer("Please ask the bot owner to enable automatic reactions.")
                     return await access.prompt(message)
                 await message.answer(
                     "✅ <b>Successfully Added!</b>\n\n"
