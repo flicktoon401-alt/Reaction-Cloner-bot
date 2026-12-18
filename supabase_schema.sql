@@ -328,3 +328,220 @@ create table if not exists public.premium_settings (
 alter table public.premium_settings enable row level security;
 revoke all on public.premium_settings from public, anon, authenticated;
 grant select, insert, update on public.premium_settings to service_role;
+
+-- Renewable channel bot shop. Apply before deploying the matching Python code.
+-- No existing worker is enrolled by this migration. shop_id is the Telegram
+-- bot ID, set only after the registered owner confirms paid sharing.
+alter table public.worker_bots add column if not exists shop_id bigint;
+alter table public.worker_bots add column if not exists shop_consent_at timestamptz;
+alter table public.worker_bots add column if not exists shop_approved boolean not null default false;
+create unique index if not exists shop_worker_identity on public.worker_bots(shop_id);
+
+create table if not exists public.shop_offer (
+    id integer primary key default 1 check (id = 1),
+    stars integer not null default 50 check (stars between 1 and 10000),
+    days integer not null default 30 check (days between 1 and 3650),
+    enabled boolean not null default false
+);
+insert into public.shop_offer(id) values (1) on conflict do nothing;
+
+-- Expiration only suspends service. It never releases a worker or clears chat_id.
+create table if not exists public.shop_passes (
+    id integer generated always as identity primary key,
+    worker_id bigint not null unique references public.worker_bots(shop_id) on delete restrict,
+    buyer_id bigint not null,
+    chat_id bigint unique check (chat_id < 0),
+    expires_at timestamptz not null,
+    emoji text not null default '👍',
+    enabled boolean not null default true
+);
+create index if not exists shop_buyer on public.shop_passes(buyer_id, id);
+
+create table if not exists public.shop_orders (
+    reference uuid primary key default gen_random_uuid(),
+    manager_id bigint not null,
+    buyer_id bigint not null,
+    renew_worker bigint,
+    stars integer not null check (stars between 1 and 10000),
+    days integer not null check (days between 1 and 3650),
+    created_at timestamptz not null default now(),
+    status text not null default 'invoice'
+        check (status in ('invoice','reserved','closed','paid','refunded')),
+    worker_id bigint,
+    reserved_until timestamptz,
+    checkout_id text unique,
+    charge_id text unique,
+    paid_at timestamptz,
+    granted_until timestamptz
+);
+create unique index if not exists shop_worker_hold on public.shop_orders(worker_id) where status='reserved';
+create unique index if not exists shop_buyer_hold on public.shop_orders(buyer_id) where status='reserved';
+
+-- The server is the only permitted caller. Legacy worker tables also contain
+-- Telegram credentials and must not expose the consent flag or tokens.
+alter table public.worker_bots enable row level security;
+alter table public.force_join_channels enable row level security;
+alter table public.shop_offer enable row level security;
+alter table public.shop_passes enable row level security;
+alter table public.shop_orders enable row level security;
+revoke all on public.worker_bots, public.force_join_channels, public.shop_offer,
+    public.shop_passes, public.shop_orders from public, anon, authenticated;
+grant select,insert,update,delete on public.worker_bots, public.force_join_channels to service_role;
+grant select on public.users, public.worker_chat_settings to service_role;
+grant select,insert,update on public.shop_offer, public.shop_passes, public.shop_orders to service_role;
+
+-- Both display and checkout use the same eligibility rules. Pass live IDs
+-- in the request body, never tokens or a paginated PostgREST result.
+create or replace function public.shop_candidates(p_buyer bigint, p_live bigint[])
+returns setof bigint language sql stable set search_path = public, pg_temp as $$
+    select w.shop_id from worker_bots w
+    where w.shop_id = any(p_live) and w.is_active and w.shop_approved
+      and w.shop_consent_at is not null and w.owner_id <> p_buyer
+      and not exists (select 1 from users u where u.user_id=w.owner_id and u.is_banned)
+      and not exists (select 1 from shop_passes p where p.worker_id=w.shop_id)
+      and not exists (select 1 from shop_orders o where o.worker_id=w.shop_id
+                      and o.status='reserved' and o.reserved_until > now())
+$$;
+create or replace function public.shop_count(p_buyer bigint, p_live bigint[])
+returns bigint language sql stable set search_path = public, pg_temp as $$
+    select count(*) from shop_candidates(p_buyer,p_live)
+$$;
+
+-- Hold stock only when Telegram asks to charge, never on a menu click.
+create or replace function public.shop_reserve(p_ref uuid, p_buyer bigint, p_manager bigint,
+    p_stars integer, p_query text, p_live bigint[])
+returns boolean language plpgsql set search_path = public, pg_temp as $$
+declare
+    o shop_orders%rowtype;
+    chosen bigint;
+begin
+    update shop_orders set status='closed' where status='reserved' and reserved_until <= now();
+    select * into o from shop_orders where reference=p_ref and buyer_id=p_buyer
+        and manager_id=p_manager and stars=p_stars for update;
+    if not found then return false; end if;
+    if o.status='reserved' then return o.checkout_id=p_query; end if;
+    if o.status<>'invoice' or o.created_at <= now()-interval '15 minutes'
+       or exists (select 1 from users where user_id=p_buyer and is_banned)
+       or not exists (select 1 from shop_offer where enabled and stars=o.stars and days=o.days)
+    then return false; end if;
+    if o.renew_worker is null then
+        select w.shop_id into chosen from worker_bots w
+          where w.shop_id in (select shop_candidates(p_buyer,p_live))
+          order by w.shop_id limit 1 for update of w skip locked;
+    else
+        select w.shop_id into chosen from worker_bots w join shop_passes p on p.worker_id=w.shop_id
+          where w.shop_id=o.renew_worker and p.buyer_id=p_buyer and w.owner_id<>p_buyer
+            and w.is_active and w.shop_approved and w.shop_consent_at is not null
+            and w.shop_id=any(p_live)
+            and not exists (select 1 from users where user_id=w.owner_id and is_banned)
+          for update of w;
+    end if;
+    if chosen is null then return false; end if;
+    update shop_orders set worker_id=chosen, checkout_id=p_query, status='reserved',
+        reserved_until=now()+interval '15 minutes' where reference=p_ref;
+    return true;
+exception when unique_violation then return false;
+end;
+$$;
+
+-- Validate the exact invoice and commit the payment and entitlement together.
+create or replace function public.shop_settle(p_ref uuid, p_buyer bigint, p_manager bigint,
+    p_stars integer, p_charge text)
+returns text language plpgsql set search_path = public, pg_temp as $$
+declare
+    o shop_orders%rowtype;
+    until_at timestamptz;
+begin
+    select * into o from shop_orders where reference=p_ref for update;
+    if not found or o.buyer_id<>p_buyer or o.manager_id<>p_manager or o.stars<>p_stars
+       or nullif(p_charge,'') is null then return 'refund'; end if;
+    if o.charge_id=p_charge then return 'duplicate'; end if;
+    if o.status<>'reserved' or o.reserved_until<=now()
+       or exists (select 1 from users where user_id=p_buyer and is_banned)
+    then return 'refund'; end if;
+    perform 1 from worker_bots where shop_id=o.worker_id and is_active and shop_approved
+        and shop_consent_at is not null and owner_id<>p_buyer for update;
+    if not found then return 'refund'; end if;
+    if o.renew_worker is null then
+        insert into shop_passes(worker_id,buyer_id,expires_at)
+            values (o.worker_id,p_buyer,now()+make_interval(days=>o.days))
+            on conflict do nothing returning expires_at into until_at;
+    else
+        update shop_passes set expires_at=greatest(now(),expires_at)+make_interval(days=>o.days)
+            where worker_id=o.worker_id and worker_id=o.renew_worker and buyer_id=p_buyer
+            returning expires_at into until_at;
+    end if;
+    if until_at is null then return 'refund'; end if;
+    update shop_orders set status='paid', charge_id=p_charge, paid_at=now(),
+        granted_until=until_at where reference=p_ref;
+    return 'paid';
+end;
+$$;
+
+create or replace function public.shop_refund(p_buyer bigint, p_manager bigint, p_charge text)
+returns boolean language plpgsql set search_path = public, pg_temp as $$
+declare o shop_orders%rowtype;
+begin
+    update shop_orders set status='refunded' where buyer_id=p_buyer and manager_id=p_manager
+        and charge_id=p_charge and status='paid' returning * into o;
+    if not found then return false; end if;
+    update shop_passes set expires_at=expires_at - least(make_interval(days=>o.days),
+        greatest(interval '0',o.granted_until-now()))
+        where worker_id=o.worker_id and buyer_id=p_buyer;
+    return true;
+end;
+$$;
+
+create or replace function public.shop_reaction(p_worker bigint, p_chat bigint)
+returns text language sql stable set search_path = public, pg_temp as $$
+    select p.emoji from shop_passes p join worker_bots w on w.shop_id=p.worker_id
+    where p.worker_id=p_worker and p.chat_id=p_chat and p.enabled and p.expires_at>now()
+        and w.is_active and w.shop_approved and w.shop_consent_at is not null
+        and not exists (select 1 from users where user_id in (w.owner_id,p.buyer_id) and is_banned)
+$$;
+
+revoke all on function public.shop_candidates(bigint,bigint[]), public.shop_count(bigint,bigint[]),
+    public.shop_reserve(uuid,bigint,bigint,integer,text,bigint[]),
+    public.shop_settle(uuid,bigint,bigint,integer,text),
+    public.shop_refund(bigint,bigint,text), public.shop_reaction(bigint,bigint)
+    from public, anon, authenticated;
+grant execute on function public.shop_candidates(bigint,bigint[]), public.shop_count(bigint,bigint[]),
+    public.shop_reserve(uuid,bigint,bigint,integer,text,bigint[]),
+    public.shop_settle(uuid,bigint,bigint,integer,text),
+    public.shop_refund(bigint,bigint,text), public.shop_reaction(bigint,bigint)
+    to service_role;
+
+create or replace function public.shop_withdraw(p_worker bigint,p_owner bigint)
+returns boolean language plpgsql set search_path = public, pg_temp as $$
+begin
+    perform 1 from worker_bots where shop_id=p_worker and owner_id=p_owner for update;
+    if not found or exists (select 1 from shop_passes where worker_id=p_worker)
+        or exists (select 1 from shop_orders where worker_id=p_worker
+                   and status='reserved' and reserved_until>now()) then return false; end if;
+    update worker_bots set shop_id=null, shop_approved=false, shop_consent_at=null
+        where shop_id=p_worker and owner_id=p_owner;
+    return found;
+end;
+$$;
+revoke all on function public.shop_withdraw(bigint,bigint) from public, anon, authenticated;
+grant execute on function public.shop_withdraw(bigint,bigint) to service_role;
+
+-- Keep credentials out of enrollment URLs. The service passes the Telegram
+-- sender and numeric worker ID only after explicit confirmation in a private chat.
+create or replace function public.shop_enroll(p_worker bigint,p_owner bigint,p_admin boolean)
+returns boolean language plpgsql set search_path = public, pg_temp as $$
+declare w worker_bots%rowtype;
+begin
+    select * into w from worker_bots
+        where token like p_worker::text || ':%' and owner_id=p_owner and is_active
+            and shop_id is null for update;
+    if not found or exists (select 1 from worker_chat_settings where token=w.token)
+       or exists (select 1 from worker_bots where token like p_worker::text || ':%' and token<>w.token)
+    then return false; end if;
+    update worker_bots set shop_id=p_worker,shop_consent_at=now(),shop_approved=p_admin
+        where token=w.token;
+    return true;
+end;
+$$;
+revoke all on function public.shop_enroll(bigint,bigint,boolean) from public, anon, authenticated;
+grant execute on function public.shop_enroll(bigint,bigint,boolean) to service_role;

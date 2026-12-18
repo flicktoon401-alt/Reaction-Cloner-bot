@@ -11,6 +11,51 @@ Ye system 2 tarah ke bots se milkar bana hai:
 Database ke liye **Supabase** (hosted Postgres) use hota hai — koi local
 `.db` file nahi, data hamesha cloud me safe rehta hai.
 
+## Renewable channel bot shop
+
+**Upgrade before deploying** — Back up Supabase, run the updated `supabase_schema.sql` in
+SQL Editor, then deploy the Python files together. The shop starts paused. The migration
+restricts worker tokens and all shop data to the server role. No personal bot is enrolled
+automatically. Use a service-role key only on the server.
+
+1. In a private chat with the main bot, the registered owner sends `/sharebot @username`
+   and explicitly confirms paid sharing. Use a dedicated spare worker without existing
+   chat settings. The shop admin receives the payments. There is no creator payout.
+   Admin-owned workers are approved on confirmation. For other workers, use
+   **/admin → Bot Shop Settings → Review shared bots** and approve only trusted bots.
+   Run `/sharebot @username` again to withdraw an unassigned, unreserved worker.
+2. In **Bot Shop Settings**, edit the price in Telegram Stars (1–10,000) and validity in
+   days (1–3,650), then choose **Open shop**. The initial editable offer is 50 Stars for
+   30 days. New purchases and renewals share this offer. Pausing the shop stops new
+   checkouts including renewals. Active access continues through the paid term.
+3. Anyone can open `/shop` or `/purchases` privately without account Premium. The count
+   includes live, approved, unassigned workers and excludes the buyer's own workers.
+   Each purchase covers one automated bot for one channel. A channel can have one shop
+   worker. Bot owners retain BotFather control, including the ability to revoke the
+   token. Buyers should grant minimal admin rights and only use a bot they trust.
+4. After payment, add the assigned bot as an admin, enable reactions and use **Select
+   & Verify Channel**. The manager verifies the worker and buyer through Telegram.
+   Choose an emoji allowed by the channel. The binding is permanent. The buyer can
+   change the emoji and pause or resume service from **My Purchased Bots**.
+5. After expiry, reactions stop. **Renew this bot** charges the current offer and
+   extends the same record from the later of payment or existing expiry. The worker
+   stays reserved indefinitely. Channel, emoji and pause state are preserved. If the
+   bot was removed or lost permissions, restore them before renewing.
+
+Shop payments use [Telegram Stars](https://core.telegram.org/bots/payments-stars).
+Invoices expire after 15 minutes. A price or duration change invalidates invoices still
+awaiting checkout. Telegram pre-checkout reserves stock for up to 15 minutes. Only a
+verified successful payment grants access. An unfulfillable paid invoice triggers a
+Stars refund request. If the database or Telegram is unavailable during settlement,
+use the reference sent to the buyer and reconcile against the receiving manager's Stars
+transactions before taking another payment. Support is available via `/paysupport`.
+This feature is for transparent channel automation. Follow the
+[Telegram developer terms](https://telegram.org/tos/bot-developers#5-2-operation).
+
+Run `python -B -m unittest` for offline tests. In a disposable database with Supabase
+roles, apply the schema and run `test_shop.sql` to test reservations, access and renewals.
+Use a test manager, worker and channel for live payment and admin verification before launch.
+
 ## ✨ Naye Features (Advanced Admin Panel)
 
 - ⏰ **Schedule Broadcast** — koi bhi message future date/time (ya
@@ -398,13 +443,14 @@ Both bots accept `/start` and run the existing reaction manager features. The ne
 
 One verified payment unlocks the selected term for the payer’s Telegram user ID
 across the configured main bots and all workers. Admin accounts are exempt. Channel and
-group reactions require an active worker owner. Unpaid visitors see the
-Premium notice on /start. Workers direct checkout to the second manager when configured, otherwise to the main bot.
+group reactions for personal workers require an active worker owner. Dedicated
+shop workers check the channel pass independently. Free visitors see shop and
+Premium options on /start. Workers direct Premium checkout to the second manager when configured, otherwise to the main bot.
 Use /premium to check access and /paysupport for payment help.
 
 **Review before deployment.** Telegram [requires Stars for digital goods and
 services sold inside bots](https://core.telegram.org/bots/payments-stars).
-This implementation uses only third-party checkout. Using it for in-bot
+The separate account Premium flow uses third-party checkout. Using it for in-bot
 digital access risks Telegram restrictions. Confirm applicable platform and
 merchant terms before enabling it. There is no automatic migration of legacy
 purchases or voluntary contributions.

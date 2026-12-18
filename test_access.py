@@ -55,7 +55,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
             "id": "cb", "from": msg["from"], "message": msg, "chat_instance": "1", "data": data}})
 
     async def test_main_and_worker(self):
-        for text in ["/start", "/premium", "/about", "📋 My Bots"]:
+        for text in ["/start premium", "/premium", "/about", "📋 My Bots"]:
             self.calls.reset_mock()
             await main.dp.feed_update(self.bot, self.update(text))
             self.calls.assert_awaited_once()
@@ -181,7 +181,7 @@ class PremiumTests(unittest.IsolatedAsyncioTestCase):
         with patch("premium.plans", return_value={}), self.assertLogs("access", level="WARNING"):
             await access.notify_existing(bot)
             bot.send_message.assert_not_awaited()
-            await main.dp.feed_update(self.bot, self.update())
+            await main.dp.feed_update(self.bot, self.update("/premium"))
             msg = self.calls.await_args.args[0]
             self.assertIsNone(msg.reply_markup)
             self.assertIn("unavailable", msg.text)

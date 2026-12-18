@@ -113,10 +113,17 @@ async def remove_bot(token: str, owner_id: int) -> bool:
         .delete()
         .eq("token", token)
         .eq("owner_id", owner_id)
+        .is_("shop_id", "null")
         .execute()
     )
-    await sb.table("force_join_channels").delete().eq("token", token).execute()
+    # force_join_channels already cascades on successful worker deletion.
     return bool(res.data)
+
+
+async def is_shop_worker(worker_id: int) -> bool:
+    sb = await get_client()
+    rows = await sb.table("worker_bots").select("shop_id").eq("shop_id", worker_id).limit(1).execute()
+    return bool(rows.data)
 
 
 async def get_bot(token: str):

@@ -78,6 +78,7 @@ import access
 import premium_admin
 import supporters
 import worker_manager
+import shop
 from ui import IKB, KB, auto_style
 from config import (
     BOT_NAME,
@@ -94,6 +95,8 @@ from config import (
 )
 
 logging.basicConfig(level=logging.INFO)
+# The Supabase client places legacy token filters in request URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("main_bot")
 
 dp = Dispatcher(storage=MemoryStorage())
@@ -158,6 +161,8 @@ async def _cached_setting(key: str, default: str):
 
 @dp.message.outer_middleware()
 async def ban_guard_middleware(handler, event: Message, data):
+    if event.successful_payment or event.refunded_payment:
+        return await handler(event, data)
     user = event.from_user
     if user and user.id not in ADMIN_IDS and await _cached_is_banned(user.id):
         await event.answer("⛔ <b>Access Restricted</b>\n\nYour access to this bot has been suspended. If you believe this is a mistake, please contact support.")
@@ -167,6 +172,8 @@ async def ban_guard_middleware(handler, event: Message, data):
 
 @dp.message.outer_middleware()
 async def maintenance_guard_middleware(handler, event: Message, data):
+    if event.successful_payment or event.refunded_payment:
+        return await handler(event, data)
     user = event.from_user
     if user and user.id not in ADMIN_IDS:
         mode = await _cached_setting("maintenance_mode", "off")
@@ -226,7 +233,8 @@ async def main_menu_kb(user_id: int | None = None) -> ReplyKeyboardMarkup:
         row = max(1, min(8, int(item.get("row", 1))))
         rows_by_number.setdefault(row, []).append(KB(text=text))
     rows = [rows_by_number[k] for k in sorted(rows_by_number) if rows_by_number[k]]
-    return ReplyKeyboardMarkup(keyboard=rows or [[KB(text=BTN_ADD_BOT)]], resize_keyboard=True)
+    rows.append([KB(text=shop.BUY), KB(text=shop.MINE)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 def cancel_kb() -> ReplyKeyboardMarkup:
@@ -460,6 +468,7 @@ async def _notify_admins_new_user(bot: Bot, user, referrer_id: int | None = None
 # ---------- Basic commands ----------
 
 access.register(dp, main=True)
+shop.register(dp)
 
 
 @dp.message(Command("start"), flags={"premium_public": True})
@@ -497,7 +506,13 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject)
                 )
             )
 
+        if payload == "shop" and message.chat.type == "private":
+            return await shop.home(message, message.from_user.id)
         if not await access.active(message.from_user.id):
+            if message.chat.type == "private" and payload != "premium":
+                return await message.answer(
+                    "🤖 <b>Reaction Bot Pro</b>\n\nBuy or renew a channel bot without Premium. "
+                    "To manage your own workers, choose Get Premium.", reply_markup=shop.free_menu())
             return await access.prompt(message, main=True)
 
         # Optional old-to-new bot migration notice. This runs in the SAME
@@ -700,6 +715,8 @@ async def receive_token(message: Message, state: FSMContext):
         )
         return
 
+    if (existing and existing.get("shop_id")) or (not existing and await db.is_shop_worker(me.id)):
+        return await message.answer("This worker is dedicated to the bot shop.")
     await db.add_bot(token=token, owner_id=message.from_user.id, bot_username=me.username)
     await worker_manager.start_worker(token, message.from_user.id)
 
@@ -756,14 +773,14 @@ async def _my_force_join_menu_kb(token: str) -> InlineKeyboardMarkup:
 
 async def _owned_bot_or_none(token: str, user_id: int):
     row = await db.get_bot(token)
-    if not row or row["owner_id"] != user_id:
+    if not row or row["owner_id"] != user_id or row.get("shop_id"):
         return None
     return row
 
 
 @dp.message(F.text == BTN_MY_BOTS)
 async def on_my_bots(message: Message, state: FSMContext):
-    rows = await db.get_bots_by_owner(message.from_user.id)
+    rows = [r for r in await db.get_bots_by_owner(message.from_user.id) if not r.get("shop_id")]
     if not rows:
         await message.answer(
             "📋 <b>My Bots</b>\n\n"
@@ -789,7 +806,7 @@ async def on_mb_close(callback: CallbackQuery, state: FSMContext):
 
 @dp.callback_query(F.data == "mb:list")
 async def on_mb_list(callback: CallbackQuery, state: FSMContext):
-    rows = await db.get_bots_by_owner(callback.from_user.id)
+    rows = [r for r in await db.get_bots_by_owner(callback.from_user.id) if not r.get("shop_id")]
     if not rows:
         await callback.message.edit_text("📋 You don't have any worker bots at the moment.")
         await callback.answer()
@@ -1167,7 +1184,8 @@ async def on_mb_removeconfirm(callback: CallbackQuery, state: FSMContext):
     if not row:
         await callback.answer("⛔ Permission denied.", show_alert=True)
         return
-    await db.remove_bot(token, row["owner_id"])
+    if not await db.remove_bot(token, row["owner_id"]):
+        return await callback.answer("Shop bots are protected. Use /sharebot to withdraw unused bots.", show_alert=True)
     await worker_manager.stop_worker(token)
     await state.clear()
     await callback.message.edit_text(f"🗑️ @{row['bot_username']} has been removed and stopped.")
@@ -1202,6 +1220,7 @@ def _admin_home_kb() -> InlineKeyboardMarkup:
                 IKB(text="✅ Unban User", callback_data="adm:unban"),
             ],
             [IKB(text="💎 Premium Settings", callback_data="adm:premium", style="primary")],
+            [shop.button("🛒 Bot Shop Settings", "admin")],
             [supporters.directory_button()],
             [IKB(text="💰 Refer & Earn", callback_data="adm:refer", style="success")],
             [IKB(text="📥 Export Users", callback_data="adm:exportusers")],
@@ -2636,7 +2655,8 @@ async def on_admin_removebot(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     token = data.get("current_token")
     row = await db.get_bot(token)
-    await db.remove_bot(token, row["owner_id"])
+    if not await db.remove_bot(token, row["owner_id"]):
+        return await callback.answer("Shop bots are protected. Use /sharebot to withdraw unused bots.", show_alert=True)
     await worker_manager.stop_worker(token)
     await state.clear()
     await callback.message.edit_text(

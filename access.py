@@ -49,7 +49,7 @@ def notice(config):
         f"💎 <b><i>Premium access required</i></b>\n\n<i>{body}</i>\n\n"
         f"<b><i>{offer}</i></b>\n"
         "<i>One payment covers your Telegram account across the main bot and all worker bots. "
-        "Automatic reactions are paused until the worker owner activates Premium.</i>\n\n"
+        "Personal workers need owner Premium. Purchased channel bots use a separate pass.</i>\n\n"
         "<i>Check your status with /premium or get help with /paysupport.</i>"
     )
 
@@ -276,6 +276,15 @@ async def callback_gate(handler, callback, data):
     if not callback.message:
         return await callback.answer("Open /premium in a private chat.", show_alert=True)
     main = data.get("main_dispatcher", False)
+    if main and (callback.data or "").startswith("shop:"):
+        uid = callback.from_user.id
+        if callback.message.chat.type != "private" or callback.message.chat.id != uid:
+            return await callback.answer("Open /shop in a private chat.", show_alert=True)
+        if await db.is_banned(uid):
+            return await callback.answer("Access suspended.", show_alert=True)
+        if uid not in ADMINS and await db.get_setting("maintenance_mode", "off") == "on":
+            return await callback.answer("Maintenance in progress.", show_alert=True)
+        return await handler(callback, data)
     if main and (callback.data or "").startswith("pay:"):
         return await payment_callback(callback, data["bot"])
     if not await active(callback.from_user.id):

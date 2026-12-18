@@ -139,6 +139,10 @@ _CHAT_CFG_TTL = 12.0
 _chat_cfg_cache: dict[tuple[str, int], tuple[float, dict]] = {}
 
 
+def invalidate_worker(token: str):
+    _row_cache.pop(token, None)
+
+
 async def _get_row_cached(token: str):
     now = time.monotonic()
     hit = _row_cache.get(token)
@@ -326,13 +330,13 @@ async def _record_event(bot: Bot, token: str, chat_id: int, success: bool, error
 
 async def _react_to_post(bot: Bot, chat_id: int, message_id: int, reactions: list[str], token: str = ""):
     """Apply one configured reaction and record success/failure analytics."""
-    token = random.choice(reactions or ["👍"])
+    emoji = random.choice(reactions or ["👍"])
     for attempt in range(3):
         try:
-            if token.startswith("ce:"):
-                reaction_obj = ReactionTypeCustomEmoji(custom_emoji_id=token[3:])
+            if emoji.startswith("ce:"):
+                reaction_obj = ReactionTypeCustomEmoji(custom_emoji_id=emoji[3:])
             else:
-                reaction_obj = ReactionTypeEmoji(emoji=token)
+                reaction_obj = ReactionTypeEmoji(emoji=emoji)
             await bot.set_message_reaction(
                 chat_id=chat_id,
                 message_id=message_id,
@@ -351,8 +355,8 @@ async def _react_to_post(bot: Bot, chat_id: int, message_id: int, reactions: lis
                 return
             await asyncio.sleep(e.retry_after + 0.5)
         except TelegramAPIError as e:
-            if "REACTION_INVALID" in str(e).upper() and token != "👍":
-                token = "👍"  # unsupported emoji/custom ID ho to safe fallback
+            if "REACTION_INVALID" in str(e).upper() and emoji != "👍":
+                emoji = "👍"  # unsupported emoji/custom ID ho to safe fallback
                 continue
             logger.warning(f"Failed to react on chat={chat_id} msg={message_id}: {e}")
             if token:
@@ -416,6 +420,8 @@ def _build_dispatcher() -> Dispatcher:
         token = bot.token
         row = await _get_row_safe(token, cached=False)
 
+        if row and row.get("shop_id"):
+            return await message.answer("This bot is managed from the main bot’s /purchases menu.")
         reactions = _get_reaction_list(row) if row else ["👍"]
         await _react_to_post(bot, message.chat.id, message.message_id, reactions, token=token)
 
@@ -445,7 +451,10 @@ def _build_dispatcher() -> Dispatcher:
     async def on_added_to_chat(message: Message, bot: Bot):
         for member in message.new_chat_members:
             if member.id == bot.id:
-                if not await access.owner_active(await _get_row_safe(bot.token)):
+                row = await _get_row_safe(bot.token)
+                if row and row.get("shop_id"):
+                    return
+                if not await access.owner_active(row):
                     return await access.prompt(message)
                 await message.answer(
                     "✅ <b>Successfully Added!</b>\n\n"
@@ -455,6 +464,22 @@ def _build_dispatcher() -> Dispatcher:
 
     async def _handle_reactable(message: Message, bot: Bot):
         row = await _get_row_safe(bot.token)
+        if row and row.get("shop_id"):
+            # Dedicated workers never inherit owner Premium or personal settings.
+            if message.chat.type != "channel" or row["shop_id"] != bot.id:
+                return
+            try:
+                sb = await db.get_client()
+                emoji = (await sb.rpc("shop_reaction", {
+                    "p_worker": bot.id, "p_chat": message.chat.id,
+                }).execute()).data
+            except Exception as exc:
+                logger.warning("Channel pass check unavailable (%s)", type(exc).__name__)
+                return
+            if emoji:
+                # Never forward the buyer's channel or health alerts to the token owner.
+                await _react_to_post(bot, message.chat.id, message.message_id, [emoji])
+            return
         if not await access.owner_active(row):
             return
         enabled, reactions, smart = await _chat_reaction_config(bot.token, message, row)
